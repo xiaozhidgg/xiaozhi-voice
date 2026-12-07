@@ -1,0 +1,24 @@
+# Gradle
+.gradle/
+build/
+*/build/
+run/
+*/run/
+out/
+
+# Loom / ForgeGradle
+.loom-cache/
+loom-cache/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+bin/
+
+# 产物
+*.jar
+!gradle/wrapper/gradle-wrapper.jar

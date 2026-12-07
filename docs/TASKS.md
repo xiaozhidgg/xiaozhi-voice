@@ -1,0 +1,222 @@
+# 任务清单
+
+> 项目：xiaozhi-voice —— 我的世界（Java 版）距离语音聊天 mod
+> 配套文档：[开发文档](DEVELOPMENT.md)
+> 更新日期：2026-12-08
+
+---
+
+## 阶段总览
+
+| 阶段 | 目标 | 估算代码量 | 产出 |
+|---|---|---|---|
+| **P0** | 工程骨架 + CI 跑通 | ~200 行 | 5 个平台能出空 jar |
+| **P1** | 音频底层（复用 + 自研 3D） | ~800 行 | 音频模块可独立测试 |
+| **P2** | 协议层 + 配置系统 | ~600 行 | 协议编解码、配置热重载 |
+| **P3** | 服务端 UDP + 距离衰减 | ~700 行 | 服务端可收发音频 |
+| **P4** | 客户端音频管线 + 3D 播放 | ~500 行 | 客户端可通话 |
+| **P5** | OP 配置 GUI + 推送同步 | ~500 行 | **核心需求全部落地** |
+| **P6** | 群组聊天 | ~400 行 | 群组功能 |
+| **P7** | 降噪 + 3D 增强 + 录音 | ~450 行 | 音质提升 |
+| **P8** | 跨加载器互通 + 代理支持 | ~600 行 | 完整互通 |
+| **合计** | | **~4750 行** | |
+
+**P5 结束即满足最初的全部三个需求**（热重载 / UI 改配置 / 服务端单点配置客户端自动同步），
+且已可实际使用。P6 之后是功能增强。
+
+---
+
+## P0 · 工程骨架与 CI
+
+**目标**：五个平台目标能编译出空 jar，CI 跑通。
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P0-1 | Gradle 多模块骨架（`audio` / `protocol` / `common` / 三平台） | `settings.gradle`、`build.gradle`、`gradle.properties` | — |
+| P0-2 | 版本矩阵与工具链配置 | `build.gradle` 内 `matrix` 闭包 | P0-1 |
+| P0-3 | `settings.gradle` 支持 `-Pskip` 只加载目标模块 | `settings.gradle` | P0-1 |
+| P0-4 | 三平台 mod 元数据 | `fabric.mod.json`、`neoforge.mods.toml`、`mods.toml` | P0-1 |
+| P0-5 | GitHub Actions 矩阵工作流 | `.github/workflows/build.yml` | P0-2 |
+| P0-6 | 验证：5 个目标编译通过 | CI 绿色 | P0-5 |
+
+**验收**：CI 五个 job 全绿，产出 5 个 jar。
+
+**已知坑（从 vcconfig 项目实测得出）**：
+- `plugins {}` 块不支持变量插值 → 用 `buildscript` + `apply plugin`
+- Fabric Loom 1.19.x 要求 Gradle ≥9.8
+- Loom 1.19.x 要求 Gradle 守护进程跑 JVM 25（编译目标仍用 17/21 toolchain）
+- **ForgeGradle 不支持 Gradle 9** → Forge 必须用 Gradle 8.10.2
+- settings 脚本读 `-P` 参数只能用 `providers.gradleProperty().getOrElse('')`
+- `gradle wrapper` 命令会配置所有子项目，一个模块挂全挂 → CI 直接用 `gradle` 命令
+- `maven.neoforged.net` 部分网络不可达 → 配 `maven.creeperhost.net` 镜像
+
+---
+
+## P1 · 音频底层
+
+**目标**：`audio/` 模块完整，可脱离 Minecraft 独立测试。
+
+### P1-A 复用部分（改编自 MC-U-Team/Voice-Chat，Apache-2.0）
+
+| # | 任务 | 交付物 | 说明 |
+|---|---|---|---|
+| P1-1 | 引入 `audio-client` 源码并保留许可 | `audio/LICENSE`、`audio/NOTICE` | 必须保留 Apache-2.0 全文与署名 |
+| P1-2 | Opus 编解码 | `IOpusEncoder`、`IOpusDecoder`、`PcmOpusEncoder`、`PcmOpusDecoder` | LWJGL Opus 绑定 |
+| P1-3 | 麦克风采集 | `MicroData`、`MicroRecorder` | `javax.sound` |
+| P1-4 | 扬声器播放 | `SpeakerData`、`SpeakerPlayer`、`SpeakerBuffer` | `javax.sound`，平面播放 |
+| P1-5 | 工具类 | `AudioUtil`、`EndianUtil`、`ThreadUtil` | — |
+
+### P1-B 自研部分
+
+| # | 任务 | 交付物 | 说明 |
+|---|---|---|---|
+| P1-6 | OpenAL 3D 空间音频 | `audio/spatial/` | **复用部分只支持平面播放，3D 必须自研** |
+| P1-7 | 音量衰减模型 | `audio/spatial/Attenuation.java` | 线性 / 反比可选 |
+| P1-8 | 音频源管理 | `audio/spatial/SourceManager.java` | 每个说话者一个 Source，位置实时更新 |
+| P1-9 | 监听者同步 | `audio/spatial/Listener.java` | 跟随本地玩家相机 |
+| P1-10 | 单元测试 | `audio/src/test/` | 编解码往返、设备枚举（无设备时跳过） |
+
+**验收**：
+- 48kHz 立体声 20ms 帧（3840 字节 PCM）编解码往返一致
+- 3D 定位：声源在左侧时左声道音量 > 右声道
+- 距离衰减：声源距离超过阈值后音量为 0
+
+---
+
+## P2 · 协议层与配置系统
+
+**目标**：协议编解码可用，配置热重载机制就绪。
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P2-1 | 协议常量与版本号 | `protocol/Protocol.java` | — |
+| P2-2 | MC 通道包定义 | `protocol/packet/*.java` | P2-1 |
+| P2-3 | UDP 通道包定义 | `protocol/packet/udp/*.java` | P2-1 |
+| P2-4 | 配置快照数据结构 | `protocol/data/ConfigSnapshot.java` | P2-1 |
+| P2-5 | 玩家状态 / 群组数据结构 | `protocol/data/*.java` | P2-1 |
+| P2-6 | 配置模型与 TOML 读写 | `common/config/ConfigStore.java` | P0-1 |
+| P2-7 | 配置变更事件 | `common/config/ConfigChangeEvent.java` | P2-6 |
+| P2-8 | 配置分类（实时/需推送/需重连） | `ConfigEntryDef` + 分类表 | P2-6 |
+| P2-9 | 热重载验证 | 测试：改配置后服务端读取到新值 | P2-7 |
+
+**验收**：协议编解码往返一致；改配置文件后服务端运行时读取到新值（不重启）。
+
+---
+
+## P3 · 服务端 UDP 与距离衰减
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P3-1 | UDP 服务框架 | `common/server/VoiceServer.java` | P1-2 |
+| P3-2 | 握手与认证（密钥 + 防重放） | `common/server/Auth.java` | P3-1, P2-3 |
+| P3-3 | 麦克风包接收与转发 | `common/server/PacketRouter.java` | P3-2 |
+| P3-4 | 距离计算与过滤 | `common/server/DistanceCalc.java` | P3-3, P2-6 |
+| P3-5 | 耳语处理 | `common/server/PacketRouter.java` | P3-4 |
+| P3-6 | 音频包加密（AES-CBC） | `common/server/Crypto.java` | P3-1 |
+| P3-7 | 保活与超时清理 | `common/server/KeepAlive.java` | P3-1 |
+| P3-8 | 玩家状态管理（静音/禁用/耳语） | `common/server/PlayerStateManager.java` | P2-5 |
+| P3-9 | MC 通道包分发 | `common/server/McChannelHandler.java` | P2-2 |
+
+**验收**：两个测试客户端互相收发音频包；距离超过配置值时包被丢弃。
+
+---
+
+## P4 · 客户端音频管线
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P4-1 | 客户端状态机 | `common/client/ClientManager.java` | P3-9 |
+| P4-2 | 握手与自动重连 | `common/client/Connection.java` | P4-1, P3-2 |
+| P4-3 | 麦克风管线（采集→编码→发送） | `common/client/MicPipeline.java` | P1-3, P1-2 |
+| P4-4 | 播放管线（接收→解码→3D 播放） | `common/client/SoundPipeline.java` | P1-6, P1-2 |
+| P4-5 | 按键说话 / 语音激活 | `common/client/Activation.java` | P4-3 |
+| P4-6 | 音频源位置同步（跟随玩家坐标） | `common/client/SourceTracker.java` | P4-4, P1-8 |
+| P4-7 | 客户端设置界面 | `common/client/gui/` | P4-3, P4-4 |
+| P4-8 | 设备选择界面（麦克风/扬声器） | `common/client/gui/DeviceScreen.java` | P4-7 |
+
+**验收**：两个客户端进同一服务器，近距离能互相听到声音，距离拉远后音量衰减直至听不到。
+
+---
+
+## P5 · OP 配置 GUI 与推送同步 ⭐
+
+**核心需求所在。** 完成后即满足最初的全部三个要求。
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P5-1 | 服务端箱子 GUI 容器 | `common/gui/ConfigContainer.java` | P0-1 |
+| P5-2 | 界面渲染（每项一行 9 格） | `common/gui/ScreenRenderer.java` | P5-1, P2-8 |
+| P5-3 | 点击状态机 | `common/gui/ConfigScreen.java` | P5-2 |
+| P5-4 | 命令注册（`/xzvoice`、`/xzvoice set`、`/xzvoice push`） | 各平台 `*Command.java` | P5-3 |
+| P5-5 | 配置推送（广播 `ConfigPacket`） | `common/config/ConfigPusher.java` | P2-7, P3-9 |
+| P5-6 | 客户端应用新配置 | `common/client/ConfigApplier.java` | P5-5, P4-1 |
+| P5-7 | 需重连项触发重连 | `common/client/Connection.java` | P5-6 |
+| P5-8 | OP 权限校验 | `common/gui/` | P5-4 |
+| P5-9 | 界面内显示生效方式提示 | `ScreenRenderer.java` | P2-8 |
+
+**验收**：
+- OP 用 `/xzvoice` 打开界面，改 `max_voice_distance`，两个客户端立即按新距离衰减
+- 改 `codec`，客户端收到推送并应用（无需退服）
+- 改 `port`，客户端重连到新端口
+- 非 OP 玩家无法打开界面
+- 物品无法从界面拿走
+
+---
+
+## P6 · 群组聊天
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P6-1 | 群组数据模型与持久化 | `common/server/GroupManager.java` | P3-8 |
+| P6-2 | 创建 / 加入 / 离开 | `GroupManager` + 包处理 | P6-1 |
+| P6-3 | 密码保护群组 | `GroupManager` | P6-2 |
+| P6-4 | 群组音频转发（无视距离） | `PacketRouter` | P6-2, P3-3 |
+| P6-5 | 客户端群组界面 | `common/client/gui/GroupScreen.java` | P6-2 |
+| P6-6 | 群组图标 HUD | `common/client/hud/GroupHud.java` | P6-5 |
+| P6-7 | 邀请 / 踢人 | `GroupManager` | P6-2 |
+
+---
+
+## P7 · 音质增强
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P7-1 | RNNoise 降噪集成 | `audio/denoise/Rnnoise.java` | P1-3 |
+| P7-2 | 自动增益（AGC） | `audio/agc/` | P1-3 |
+| P7-3 | 语音活动检测（VAD） | `audio/vad/` | P1-3 |
+| P7-4 | 方块遮挡（声音变闷） | `audio/spatial/Occlusion.java` | P1-6 |
+| P7-5 | 定向声源（未面向你时更安静） | `audio/spatial/Directional.java` | P1-6 |
+| P7-6 | 立体声声源 | `audio/spatial/Stereo.java` | P1-6 |
+| P7-7 | 录音（多轨） | `audio/record/` | P1-2 |
+
+---
+
+## P8 · 互通与代理
+
+| # | 任务 | 交付物 | 依赖 |
+|---|---|---|---|
+| P8-1 | 三平台协议一致性验证 | 测试：Fabric 客户端 ↔ Forge 服务端 | P4-2 |
+| P8-2 | Velocity 插件 | `velocity/` | P3-1 |
+| P8-3 | BungeeCord 插件 | `bungeecord/` | P3-1 |
+| P8-4 | 协议版本协商与降级 | `protocol/Protocol.java` | P8-1 |
+| P8-5 | 语音转发密钥（跨代理） | `common/server/ForwardingSecret.java` | P8-2 |
+
+---
+
+## 待确认事项
+
+| # | 事项 | 影响 | 状态 |
+|---|---|---|---|
+| Q1 | **mod 名称**（当前占位 `xiaozhi-voice` / `xzvoice`） | 包名、命令名、仓库名 | ⬜ 待定 |
+| Q2 | **项目许可证**（MIT / Apache-2.0 / GPL） | 是否保留 MC-U-Team 衍生代码 | ⬜ 待定 |
+| Q3 | **仓库**：复用 `xiaozhi-voice` 还是新建 | CI 配置 | ⬜ 待定 |
+| Q4 | 1.20.1 是否需要 NeoForge | SVC 的 1.20.1 无 NeoForge 版，但 NeoForge 1.20.1 本身存在 | ⬜ 待定 |
+| Q5 | 是否需要 Bedrock（Geyser）支持 | 范围 | ⬜ 待定 |
+
+---
+
+## 变更记录
+
+| 日期 | 变更 |
+|---|---|
+| 2026-12-08 | 初版，基于 vcconfig（SVC addon）的实测经验编写 |
