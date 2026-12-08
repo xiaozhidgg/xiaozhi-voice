@@ -1,0 +1,201 @@
+# Xiaozhi Voice
+
+Minecraft 的距离语音聊天 mod。**服务端单点配置，客户端自动同步，改配置不用重启。**
+
+支持 Fabric / NeoForge / Forge × MC 1.20.1 / 1.21.1，共 6 个组合。
+
+---
+
+## 特性
+
+**距离衰减**
+超出配置距离就听不到。耳语范围更小。跨维度完全静默。
+
+**热重载**
+所有配置存在内存里，读取方每次现读，不缓存。改完下一帧就生效，不用重启服务端。
+
+**服务端单点配置 + 客户端自动同步**
+玩家不需要改任何本地文件。OP 改完配置，`PUSH` 类项目立即推送给所有在线客户端。
+
+**OP 游戏内改配置**
+`/xiaozhivoice` 打开可点击菜单，点 `[+]/[-]` 调整，或点数值用命令精确设置。
+
+**语音群组**
+同组无视距离互相可听。6 位易读 ID（去掉了 I/O/0/1），方便口头分享。
+
+**音质处理**
+自动增益（远近说话音量一致）、噪声门（压掉环境底噪）、语音活动检测（静音时不发包，省带宽）。
+
+**加密**
+AES-128-GCM，每会话独立密钥，序号防重放。
+
+---
+
+## 安装
+
+从 [Releases](../../releases) 下载对应组合的 jar：
+
+| 加载器 | MC 版本 | 文件名 |
+|---|---|---|
+| Fabric | 1.21.1 | `xiaozhi-voice-fabric-1.21.1-*.jar` |
+| Fabric | 1.20.1 | `xiaozhi-voice-fabric-1.20.1-*.jar` |
+| NeoForge | 1.21.1 | `xiaozhi-voice-neoforge-1.21.1-*.jar` |
+| NeoForge | 1.20.1 | `xiaozhi-voice-neoforge-1.20.1-*.jar` |
+| Forge | 1.21.1 | `xiaozhi-voice-forge-1.21.1-*.jar` |
+| Forge | 1.20.1 | `xiaozhi-voice-forge-1.20.1-*.jar` |
+
+**服务端和所有想说话的客户端都要装同一个文件**——协议需要两端都有 mod。
+
+没装 mod 的客户端仍能正常进服，只是听不到语音、也说不了话。
+
+Fabric 还需要 [Fabric API](https://modrinth.com/mod/fabric-api)。
+
+---
+
+## 使用
+
+### 1. 启动服务端
+
+第一次启动会在 `config/xiaozhi-voice/server.toml` 生成配置：
+
+```toml
+port = 24454                  # UDP 语音端口，需在防火墙放行
+max_voice_distance = 48.0     # 最大可听距离（格）
+whisper_distance = 24.0       # 耳语距离
+codec = "VOIP"                # 编码模式
+enable_groups = true          # 允许语音群组
+max_group_size = 16           # 群组人数上限
+```
+
+### 2. OP 改配置
+
+游戏里执行：
+
+```
+/xiaozhivoice
+```
+
+打开可点击菜单，按生效方式分组着色（绿=实时、黄=需推送、红=需重启）：
+
+```
+▌ 实时生效（改完下一帧即生效）
+  最大语音距离：48.0  [+] [-]
+  耳语距离：24.0  [+] [-]
+
+▌ 保存后自动推送给在线玩家
+  编码模式：VOIP  [切换]
+
+▌ 需重启服务端
+  语音端口：24454  [+] [-]
+```
+
+也可以直接设值：
+
+```
+/xiaozhivoice set max_voice_distance 96
+/xiaozhivoice set port 25565
+/xiaozhivoice reset max_voice_distance    # 恢复单项默认
+/xiaozhivoice resetall                    # 恢复全部默认
+/xiaozhivoice push                        # 手动推送配置给所有在线玩家
+/xiaozhivoice status                      # 查看运行状态
+```
+
+### 3. 说话
+
+| 操作 | 按键 |
+|---|---|
+| 说话 | 按住 **V** |
+| 耳语 | 按住 **V + 左 Alt**（范围更小） |
+
+### 4. 群组
+
+```
+/xiaozhivoice group create 小队           # 创建，返回 6 位 ID
+/xiaozhivoice group create 小队 密码123    # 带密码
+/xiaozhivoice group join ABC123           # 加入
+/xiaozhivoice group join ABC123 密码123    # 带密码加入
+/xiaozhivoice group list                  # 列出公开群组
+/xiaozhivoice group kick <玩家>            # 踢人（仅群主）
+/xiaozhivoice group leave                 # 离开
+/xiaozhivoice group disband               # 解散（仅群主）
+```
+
+群组是临时的，服务端重启即清空。
+
+---
+
+## 从源码构建
+
+需要 JDK 21（Forge 1.21.1 用 21，Fabric 需要 JVM 25 跑 Gradle，见下方说明）。
+
+```bash
+# Fabric 1.21.1
+./gradlew :fabric:build -Pmc=1.21.1 -Ploader=fabric -Ptoolchain=21 -Pskip=forge,neoforge
+
+# 产物在 fabric/build/libs/xiaozhi-voice-fabric-1.21.1-0.1.0.jar
+```
+
+`-Pskip` 让 Gradle 只加载需要的加载器插件——三个加载器的 Gradle 插件互相冲突，不能同时存在。
+
+**工具链说明**：Fabric Loom 1.19.x 要求 Gradle ≥9.8 且守护进程跑 JVM 25，而 ForgeGradle 不支持 Gradle 9。所以六个组合用两套工具链：
+
+| 组合 | Gradle | JVM | 编译目标 |
+|---|---|---|---|
+| Fabric 1.21.1 / 1.20.1 | 9.8.0 | 25 | 21 / 17 |
+| NeoForge 1.21.1 | 9.8.0 | 25 | 21 |
+| NeoForge 1.20.1、Forge | 8.10.2 | 17 或 21 | 17 / 21 |
+
+CI 里已经配好，本地构建时按上表选。
+
+---
+
+## 项目结构
+
+```
+audio/        音频底层：Opus 编解码、OpenAL 3D、VAD/AGC/噪声门
+protocol/     协议定义：包编解码、配置项、无 MC 依赖
+common/       平台无关逻辑：UDP 服务、距离判定、群组、客户端状态机
+common-mc/    MC 共享层：命令、菜单渲染、服务端管理器（三 loader 共用）
+fabric/       Fabric 适配（1.21.1 / 1.20.1 分目录）
+neoforge/     NeoForge 适配（同上）
+forge/        Forge 适配（同上）
+docs/         设计文档与任务清单
+```
+
+**为什么这么分层**：`audio` 和 `protocol` 和 `common` 完全不依赖 Minecraft，所以能跑单元测试。313 个测试里包含 21 个真实 UDP 端到端测试（真 socket、真认证、真加解密）。
+
+`common-mc` 依赖 MC 但三个加载器共用，把命令、菜单、服务端装配这些"逻辑相同但要用 MC 类"的代码集中起来。
+
+各 loader 目录只放网络适配——六个组合有**六套完全不同的网络 API**：
+
+| 组合 | 通道构建方式 |
+|---|---|
+| Fabric 1.21.1 | `PayloadTypeRegistry` + `CustomPacketPayload` |
+| Fabric 1.20.1 | `registerGlobalReceiver(Identifier, ...)` + `PacketByteBuf` |
+| NeoForge 1.21.1 | `RegisterPayloadHandlersEvent` + `IPayloadContext` |
+| NeoForge 1.20.1 | `SimpleChannel` + `NetworkEvent.Context` |
+| Forge 1.21.1 | `ChannelBuilder` + `CustomPayloadEvent.Context` |
+| Forge 1.20.1 | `SimpleChannel` + `NetworkEvent.Context` |
+
+这部分无法共用，必须各写一份。
+
+---
+
+## 已知限制
+
+- **还没做过真实联机测试**：所有验证都在单进程内完成（协议编解码、UDP 收发、距离判定、群组逻辑），没有真正起客户端听过声音。0.1.0 是"逻辑完备但未经实战"的版本。
+- 按键固定为 V / V+Alt，暂不可配置（需要注册 KeyMapping）。
+- 衰减模型固定为线性，协议暂未下发模型选择。
+- 群组不落盘，服务端重启即清空。
+
+---
+
+## 致谢
+
+音频底层（Opus 编解码封装、OpenAL 3D 音频引擎）改编自 [MC-U-Team/Voice-Chat](https://github.com/MC-U-Team/Voice-Chat)（Apache-2.0），详见 `audio/LICENSE` 与 `audio/NOTICE.md`。
+
+---
+
+## 许可证
+
+MIT
