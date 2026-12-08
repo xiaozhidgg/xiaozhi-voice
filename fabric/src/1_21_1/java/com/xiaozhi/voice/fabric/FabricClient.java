@@ -14,7 +14,10 @@ import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
 import com.xiaozhi.voice.server.PlayerView;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.KeyMapping;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
@@ -33,8 +36,8 @@ import java.util.UUID;
  * <p>把 MC 的客户端环境接给 {@link ClientManager}：
  * 收包分发给状态机、每 tick 驱动音频管线、提供相机与按键状态。
  *
- * <p>按键：默认 V 键按住说话，左 Alt + V 耳语。
- * 后续可做成可配置键位（需要注册 KeyMapping）。
+ * <p>按键：默认 V 按住说话、左 Alt 耳语，均可在「选项 → 控制」里改
+ * （用 MC 原生 KeyMapping，不是硬编码键码）。
  */
 public final class FabricClient implements ClientEnvironment {
 
@@ -42,6 +45,13 @@ public final class FabricClient implements ClientEnvironment {
 
     private static ClientManager manager;
     private static FabricClient environment;
+
+    /**
+     * 按键绑定。用 MC 原生 KeyMapping 而非直查 GLFW 键码，
+     * 这样玩家能在「选项 → 控制」里改键，且自动持久化到 options.txt。
+     */
+    private static KeyMapping keyPushToTalk;
+    private static KeyMapping keyWhisper;
 
     private FabricClient() {
     }
@@ -148,22 +158,35 @@ public final class FabricClient implements ClientEnvironment {
 
     @Override
     public boolean isPushToTalkDown() {
-        return isKeyDown(GLFW.GLFW_KEY_V);
+        return keyPushToTalk != null && keyPushToTalk.isDown();
     }
 
     @Override
     public boolean isWhisperDown() {
-        return isKeyDown(GLFW.GLFW_KEY_V) && isKeyDown(GLFW.GLFW_KEY_LEFT_ALT);
+        return keyWhisper != null && keyWhisper.isDown();
     }
 
-    private static boolean isKeyDown(int key) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.getWindow() == null) {
-            return false;
-        }
-        long handle = mc.getWindow().getWindow();
-        return GLFW.glfwGetKey(handle, key) == GLFW.GLFW_PRESS;
-        }
+    /**
+     * 注册按键绑定。
+     *
+     * <p>由 {@code FabricVoiceClient} 在客户端初始化时调用（必须在客户端阶段，
+     * 服务端没有 KeyMapping）。
+     *
+     * <p>耳语是独立键位而非「说话 + 修饰键」的组合：玩家可以自由绑到
+     * 鼠标侧键或别的键上，比强制组合键灵活。
+     */
+    public static void registerKeys() {
+        keyPushToTalk = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.xiaozhi_voice.push_to_talk",
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_V,
+                "category.xiaozhi_voice"));
+        keyWhisper = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.xiaozhi_voice.whisper",
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_LEFT_ALT,
+                "category.xiaozhi_voice"));
+    }
 
     @Override
     public Vec3 cameraPosition() {

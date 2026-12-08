@@ -5,6 +5,9 @@ import com.xiaozhi.voice.client.ClientEnvironment;
 import com.xiaozhi.voice.client.ClientManager;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.server.PlayerView;
+import net.minecraft.client.KeyMapping;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -21,15 +24,31 @@ import java.util.UUID;
  * <p><b>只在客户端加载</b>：引用了 {@code Minecraft} 等客户端专用类，
  * 专用服务器上加载会 NoClassDefFoundError。
  */
-final class NeoNeoForgeClientBootstrap implements ClientEnvironment {
+final class NeoForgeClientBootstrap implements ClientEnvironment {
 
-    private static NeoNeoForgeClientBootstrap instance;
+    private static NeoForgeClientBootstrap instance;
 
-    private NeoNeoForgeClientBootstrap() {
+    /** 按键绑定：用 MC 原生 KeyMapping，玩家可在「选项 → 控制」里改。 */
+    private static KeyMapping keyPushToTalk;
+    private static KeyMapping keyWhisper;
+
+    /** 注册按键。只在客户端调用（服务端没有 KeyMapping）。 */
+    static void registerKeys(RegisterKeyMappingsEvent event) {
+        keyPushToTalk = new KeyMapping("key.xiaozhi_voice.push_to_talk",
+                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_V,
+                "category.xiaozhi_voice");
+        keyWhisper = new KeyMapping("key.xiaozhi_voice.whisper",
+                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT,
+                "category.xiaozhi_voice");
+        event.register(keyPushToTalk);
+        event.register(keyWhisper);
+    }
+
+    private NeoForgeClientBootstrap() {
     }
 
     static void init() {
-        instance = new NeoNeoForgeClientBootstrap();
+        instance = new NeoForgeClientBootstrap();
 
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent e) -> {
             if (e.phase == TickEvent.Phase.END) {
@@ -86,18 +105,12 @@ final class NeoNeoForgeClientBootstrap implements ClientEnvironment {
 
     @Override
     public boolean isPushToTalkDown() {
-        return keyDown(GLFW.GLFW_KEY_V);
+        return keyPushToTalk != null && keyPushToTalk.isDown();
     }
 
     @Override
     public boolean isWhisperDown() {
-        return keyDown(GLFW.GLFW_KEY_V) && keyDown(GLFW.GLFW_KEY_LEFT_ALT);
-    }
-
-    private static boolean keyDown(int key) {
-        Minecraft mc = Minecraft.getInstance();
-        return mc.getWindow() != null
-                && GLFW.glfwGetKey(mc.getWindow().getWindow(), key) == GLFW.GLFW_PRESS;
+        return keyWhisper != null && keyWhisper.isDown();
     }
 
     @Override

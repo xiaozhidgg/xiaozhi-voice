@@ -119,6 +119,11 @@ public final class ForgeServer {
     /** 客户端初始化（只在 CLIENT 端调用）。 */
     static void initClientIfNeeded() {
         if (FMLEnvironment.dist.isClient()) {
+            // 1.20.1 没有构造注入的 IEventBus，从上下文取 mod 总线。
+            // 按键必须在 init 之前注册，否则首帧查 isDown 会是 null。
+            var modBus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
+                    .get().getModEventBus();
+            modBus.addListener(ForgeClientBootstrap::registerKeys);
             ForgeClientBootstrap.init();
         }
     }

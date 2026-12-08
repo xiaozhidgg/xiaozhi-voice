@@ -119,7 +119,11 @@ public final class NeoForgeServer {
     /** 客户端初始化（只在 CLIENT 端调用）。 */
     static void initClientIfNeeded() {
         if (FMLEnvironment.dist.isClient()) {
-            NeoNeoForgeClientBootstrap.init();
+            // 1.20.1 没有构造注入的 IEventBus，从上下文取 mod 总线
+            var modBus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
+                    .get().getModEventBus();
+            modBus.addListener(NeoForgeClientBootstrap::registerKeys);
+            NeoForgeClientBootstrap.init();
         }
     }
 }

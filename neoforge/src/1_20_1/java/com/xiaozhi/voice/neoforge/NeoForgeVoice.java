@@ -50,7 +50,7 @@ public class NeoForgeVoice {
     }
 
     public static void initClientManager(java.util.UUID playerId) {
-        clientManagerHolder = NeoNeoForgeClientBootstrap.createManager(playerId);
+        clientManagerHolder = NeoForgeClientBootstrap.createManager(playerId);
     }
 
     public static void clearClientManager() {

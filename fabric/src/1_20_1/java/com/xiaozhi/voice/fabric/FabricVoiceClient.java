@@ -8,6 +8,7 @@ public class FabricVoiceClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        FabricClient.registerKeys();
         FabricClient.init();
         VoiceMod.log("客户端已加载（Fabric 1.20.1）");
     }

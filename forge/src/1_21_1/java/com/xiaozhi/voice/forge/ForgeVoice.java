@@ -73,6 +73,9 @@ public class ForgeVoice {
         MinecraftForge.EVENT_BUS.addListener(this::onPlayerLeave);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
+            // 按键必须在 mod 总线注册（客户端事件），且在 init 之前，
+            // 否则第一帧的 isDown 查询会拿到 null
+            modBus.addListener(ForgeClientBootstrap::registerKeys);
             ForgeClientBootstrap.init();
         }
 
