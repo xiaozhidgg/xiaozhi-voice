@@ -8,8 +8,8 @@ import com.xiaozhi.voice.server.PlayerView;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.TickEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
 import org.lwjgl.glfw.GLFW;
 
 import java.net.InetSocketAddress;
@@ -31,17 +31,17 @@ final class NeoNeoForgeClientBootstrap implements ClientEnvironment {
     static void init() {
         instance = new NeoNeoForgeClientBootstrap();
 
-        NeoForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent e) -> {
+        MinecraftForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent e) -> {
             if (e.phase == TickEvent.Phase.END) {
                 NeoForgeClient.tick();
             }
         });
         // 用 NeoForge 的客户端连接事件（net.minecraftforge.client.event 包，两版一致）
-        NeoForge.EVENT_BUS.addListener(
-                (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingIn e) ->
+        MinecraftForge.EVENT_BUS.addListener(
+                (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingIn e) ->
                         NeoForgeClient.onJoin());
-        NeoForge.EVENT_BUS.addListener(
-                (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
+        MinecraftForge.EVENT_BUS.addListener(
+                (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
                         NeoForgeClient.onLeave());
     }
 

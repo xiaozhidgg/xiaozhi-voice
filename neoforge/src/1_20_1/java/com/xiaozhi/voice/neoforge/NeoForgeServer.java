@@ -6,13 +6,13 @@ import com.xiaozhi.voice.mc.VoiceServerManager;
 import com.xiaozhi.voice.protocol.McPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.TickEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.fml.loading.FMLEnvironment;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,12 +39,12 @@ public final class NeoForgeServer {
     }
 
     public static void init() {
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onServerAboutToStart);
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onServerStopping);
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onServerTick);
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onRegisterCommands);
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onPlayerJoin);
-        NeoForge.EVENT_BUS.addListener(NeoForgeServer::onPlayerLeave);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onServerAboutToStart);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onServerStopping);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onServerTick);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onRegisterCommands);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onPlayerJoin);
+        MinecraftForge.EVENT_BUS.addListener(NeoForgeServer::onPlayerLeave);
     }
 
     private static void onServerAboutToStart(ServerAboutToStartEvent event) {
