@@ -251,7 +251,7 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
 
     @Override
     public java.nio.file.Path configDir() {
-        return net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get();
+        return net.neoforged.fml.loading.FMLPaths.CONFIGDIR.get();
     }
 
     @Override
