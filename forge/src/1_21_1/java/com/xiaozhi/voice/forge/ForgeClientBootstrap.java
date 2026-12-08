@@ -67,26 +67,41 @@ final class ForgeClientBootstrap implements ClientEnvironment {
             }
         });
 
-        // HUD：左上角显示说话状态 / 群组 / 附近说话人数
-        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.RenderGuiEvent.Post e) -> {
-            var mgr = ForgeVoice.clientManager();
-            if (mgr == null) {
-                return;
-            }
-            var info = mgr.hudInfo();
-            var lines = com.xiaozhi.voice.client.HudRenderer.lines(info);
-            if (lines.isEmpty()) {
-                return;
-            }
-            var gui = e.getGuiGraphics();
-            var font = Minecraft.getInstance().font;
-            int y = 4;
-            for (int i = 0; i < lines.size(); i++) {
-                gui.drawString(font, lines.get(i), 4, y,
-                        com.xiaozhi.voice.client.HudRenderer.colorFor(info, i));
-                y += 10;
-            }
-        });
+    }
+
+    /**
+     * 注册 HUD。
+     *
+     * <p>Forge 1.20.5 起移除了 {@code RenderGuiEvent}（Mojang 改成分层渲染），
+     * 改用 {@code AddGuiOverlayLayersEvent} 往层栈里加一层。
+     * 这是 mod 总线事件，所以总线由主类传进来。
+     */
+    static void registerHud(net.minecraftforge.eventbus.api.IEventBus modBus) {
+        modBus.addListener((net.minecraftforge.client.event.AddGuiOverlayLayersEvent e) ->
+                e.getLayeredDraw().add(
+                        net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                                "xiaozhi-voice", "hud"),
+                        (gui, deltaTracker) -> drawHud(gui)));
+    }
+
+    /** 实际绘制：左上角三行文字。 */
+    private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
+        var mgr = ForgeVoice.clientManager();
+        if (mgr == null) {
+            return;
+        }
+        var info = mgr.hudInfo();
+        var lines = com.xiaozhi.voice.client.HudRenderer.lines(info);
+        if (lines.isEmpty()) {
+            return;
+        }
+        var font = Minecraft.getInstance().font;
+        int y = 4;
+        for (int i = 0; i < lines.size(); i++) {
+            gui.drawString(font, lines.get(i), 4, y,
+                    com.xiaozhi.voice.client.HudRenderer.colorFor(info, i));
+            y += 10;
+        }
     }
 
     static ClientManager createManager(UUID playerId) {
