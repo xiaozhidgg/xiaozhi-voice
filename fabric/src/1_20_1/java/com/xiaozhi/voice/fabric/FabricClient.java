@@ -171,10 +171,11 @@ public final class FabricClient implements ClientEnvironment {
             return;
         }
         var player = level.getPlayerByUUID(uuid);
-        if (player == null) {
+        if (!(player instanceof net.minecraft.client.player.AbstractClientPlayer clientPlayer)) {
             return;
         }
-        net.minecraft.resources.ResourceLocation skin = player.getSkinTextureLocation();
+        net.minecraft.resources.ResourceLocation skin =
+                clientPlayer.getSkinTextureLocation();
         if (skin == null) {
             return;
         }
