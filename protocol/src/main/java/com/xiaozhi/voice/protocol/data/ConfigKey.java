@@ -53,6 +53,10 @@ public enum ConfigKey {
             true, 0, 0, null,
             "是否允许玩家创建和加入语音群组"),
 
+    MAX_GROUP_SIZE("max_group_size", "群组人数上限", ValueKind.INT, ApplyMode.LIVE,
+            16, 2, 128, null,
+            "单个语音群组的最大成员数"),
+
     ALLOW_RECORDING("allow_recording", "允许录音", ValueKind.BOOLEAN, ApplyMode.PUSH,
             true, 0, 0, null,
             "是否允许客户端录语音"),

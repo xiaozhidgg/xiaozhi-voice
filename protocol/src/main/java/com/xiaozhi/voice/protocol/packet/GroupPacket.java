@@ -43,8 +43,13 @@ public record GroupPacket(
     // ── 便捷构造 ────────────────────────────────────────────
 
     public static GroupPacket create(String name, String password, boolean open) {
-        // 创建时不带 group，由服务端生成 ID 后回 UPDATE
-        return new GroupPacket(GroupAction.CREATE, "", password, null, null, List.of(), "");
+        // CREATE 时 groupId 字段承载"群组名"，服务端生成 ID 后通过 UPDATE 回传。
+        // （曾把 name 丢掉导致创建的群组永远叫"未命名群组"）
+        return new GroupPacket(GroupAction.CREATE, name, password, null,
+                new com.xiaozhi.voice.protocol.data.VoiceGroup(
+                        "", name, java.util.UUID.randomUUID(), !password.isEmpty(),
+                        java.util.List.of(), open),
+                List.of(), "");
     }
 
     public static GroupPacket join(String groupId, String password) {

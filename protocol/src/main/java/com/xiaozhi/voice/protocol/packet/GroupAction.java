@@ -16,6 +16,8 @@ public enum GroupAction {
     INVITE,
     /** 踢出成员。 */
     KICK,
+    /** 解散群组（仅所有者）。 */
+    DISBAND,
     /** 服务端推送的群组信息更新。 */
     UPDATE
 }

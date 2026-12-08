@@ -6,8 +6,10 @@ import com.xiaozhi.voice.protocol.Protocol;
 import com.xiaozhi.voice.protocol.config.ConfigStore;
 import com.xiaozhi.voice.protocol.data.ConfigKey;
 import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
+import com.xiaozhi.voice.protocol.data.VoiceGroup;
 import com.xiaozhi.voice.protocol.packet.ConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ErrorPacket;
+import com.xiaozhi.voice.protocol.packet.GroupAction;
 import com.xiaozhi.voice.protocol.packet.GroupPacket;
 import com.xiaozhi.voice.protocol.packet.HelloPacket;
 import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
@@ -15,6 +17,7 @@ import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
 import com.xiaozhi.voice.server.Authenticator;
 import com.xiaozhi.voice.server.ConfigEditor;
+import com.xiaozhi.voice.server.GroupManager;
 import com.xiaozhi.voice.server.PlayerSource;
 import com.xiaozhi.voice.server.PlayerStateManager;
 import com.xiaozhi.voice.server.PlayerView;
@@ -26,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -50,12 +54,17 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     public interface McPacketSender {
         void sendToPlayer(ServerPlayer player, McPacket packet);
 
+        /** 按 UUID 发送，玩家不在线时静默忽略。群组广播需要。 */
+        void sendToPlayerById(UUID playerId, McPacket packet);
+
         void sendToAll(McPacket packet);
     }
 
     private final ConfigStore config = new ConfigStore();
     private final Authenticator authenticator = new Authenticator();
     private final PlayerStateManager states = new PlayerStateManager();
+    /** 群组管理器。人数上限随配置变化，所以在 start() 时创建。 */
+    private GroupManager groups;
 
     private final McPacketSender sender;
     private final PlayerSource players;
@@ -84,6 +93,7 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             LOG.error("读取配置失败，使用默认值: {}", configPath, e);
         }
 
+        groups = new GroupManager(config.getInt(ConfigKey.MAX_GROUP_SIZE));
         voiceServer = new VoiceServer(config, authenticator, states, players);
         try {
             voiceServer.start();
@@ -123,6 +133,9 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
 
     public void onPlayerLeave(ServerPlayer player) {
         states.unregister(player.getUUID());
+        if (groups != null) {
+            groups.onPlayerLeave(player.getUUID());
+        }
         if (voiceServer != null) {
             voiceServer.onPlayerLeave(player.getUUID());
         }
@@ -145,12 +158,108 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return true;
         }
         if (packet instanceof GroupPacket group) {
-            // 群组功能在 P6 实现，这里先回复未启用
-            sender.sendToPlayer(player, GroupPacket.error(
-                    group.action(), "群组功能尚未启用"));
+            handleGroup(player, group);
             return true;
         }
         return false;
+    }
+
+    /**
+     * 处理群组操作。
+     *
+     * <p>成功后要同步两处状态：
+     * <ul>
+     *   <li>{@link GroupManager}：群组本身</li>
+     *   <li>{@link PlayerStateManager}：玩家的 groupId（转发音频时要用）</li>
+     * </ul>
+     * 只更新一处会导致"能加入群组但音频不走群组"的诡异问题。
+     */
+    private void handleGroup(ServerPlayer player, GroupPacket packet) {
+        UUID uuid = player.getUUID();
+        GroupManager.Result result = applyGroupAction(
+                uuid, packet.action(), packet.groupId(), packet.password(),
+                packet.targetPlayer(),
+                packet.group() != null && packet.group().open());
+
+        if (!result.success()) {
+            sender.sendToPlayer(player, GroupPacket.error(packet.action(), result.message()));
+            return;
+        }
+
+        // 状态同步与成员广播已由 applyGroupAction 完成，这里只需回复请求者
+        if (packet.action() == GroupAction.LIST) {
+            sender.sendToPlayer(player, new GroupPacket(
+                    GroupAction.LIST, "", "", null, null,
+                    groups.publicGroups(), ""));
+            return;
+        }
+
+        sender.sendToPlayer(player, new GroupPacket(
+                GroupAction.UPDATE, "", "", null, result.group(), List.of(), ""));
+        LOG.debug("玩家 {} 执行群组操作 {}", player.getName().getString(), packet.action());
+    }
+
+    /**
+     * 执行一次群组动作。
+     *
+     * <p>网络包和命令都走这里，保证两条路径行为一致
+     * （否则会出现"命令能做但界面做不到"的偏差）。
+     *
+     * @param open 仅 CREATE 使用，表示是否公开群组
+     */
+    public GroupManager.Result applyGroupAction(UUID playerId, GroupAction action,
+                                                String groupId, String password,
+                                                UUID target, boolean open) {
+        if (!config.getBoolean(ConfigKey.ENABLE_GROUPS)) {
+            return new GroupManager.Result(false, "服务端已关闭群组功能", null);
+        }
+        if (groups == null) {
+            return new GroupManager.Result(false, "群组功能未初始化", null);
+        }
+
+        GroupManager.Result result = switch (action) {
+            case CREATE -> groups.create(playerId, groupId, password, open);
+            case JOIN -> groups.join(playerId, groupId, password);
+            case LEAVE -> groups.leave(playerId);
+            case KICK -> target == null
+                    ? new GroupManager.Result(false, "未指定目标玩家", null)
+                    : groups.kick(playerId, groupId, target);
+            case DISBAND -> groups.disband(playerId, groupId);
+            case LIST -> new GroupManager.Result(true, "", null);
+            case INVITE, UPDATE -> new GroupManager.Result(false, "该动作由服务端发起", null);
+        };
+
+        if (result.success()) {
+            syncGroupState(playerId);
+            if (result.group() != null) {
+                for (UUID member : result.group().members()) {
+                    if (!member.equals(playerId)) {
+                        syncGroupState(member);
+                    }
+                }
+                // 通知所有成员群组状态变了（成员列表/群主可能有变）
+                broadcastGroupUpdate(result.group());
+            }
+        }
+        return result;
+    }
+
+    /** 把群组状态推给所有成员。 */
+    private void broadcastGroupUpdate(VoiceGroup group) {
+        GroupPacket update = new GroupPacket(
+                GroupAction.UPDATE, "", "", null, group, List.of(), "");
+        for (UUID member : group.members()) {
+            sender.sendToPlayerById(member, update);
+        }
+    }
+
+    /** 把群组归属同步到玩家状态（语音转发靠它判断同组）。 */
+    private void syncGroupState(UUID playerId) {
+        if (groups == null) {
+            return;
+        }
+        VoiceGroup g = groups.groupOf(playerId);
+        states.setGroup(playerId, g == null ? null : g.id());
     }
 
     private void handleHello(ServerPlayer player, HelloPacket hello) {
@@ -216,6 +325,33 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     @Override
     public ConfigStore config() {
         return config;
+    }
+
+    @Override
+    public VoiceGroup groupOf(UUID playerId) {
+        return groups == null ? null : groups.groupOf(playerId);
+    }
+
+    @Override
+    public List<VoiceGroup> publicGroups() {
+        return groups == null ? List.of() : groups.publicGroups();
+    }
+
+    @Override
+    public GroupManager.Result disbandGroup(UUID playerId, String groupId) {
+        // 解散会让所有成员失去归属，需要先收集成员再执行
+        VoiceGroup group = groups == null ? null : groups.get(groupId);
+        List<UUID> members = group == null ? List.of() : List.copyOf(group.members());
+
+        GroupManager.Result r = applyGroupAction(playerId,
+                GroupAction.DISBAND, groupId, "", null, false);
+
+        if (r.success()) {
+            for (UUID m : members) {
+                syncGroupState(m);
+            }
+        }
+        return r;
     }
 
     /** 供平台层查询配置（例如客户端握手时）。 */

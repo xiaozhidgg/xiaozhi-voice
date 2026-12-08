@@ -46,6 +46,18 @@ public final class FabricServer {
                         }
 
                         @Override
+                        public void sendToPlayerById(java.util.UUID playerId,
+                                                     com.xiaozhi.voice.protocol.McPacket packet) {
+                            if (server == null) {
+                                return;
+                            }
+                            ServerPlayer target = server.getPlayerList().getPlayer(playerId);
+                            if (target != null) {
+                                FabricNetworking.sendToPlayer(target, packet);
+                            }
+                        }
+
+                        @Override
                         public void sendToAll(com.xiaozhi.voice.protocol.McPacket packet) {
                             if (server != null) {
                                 FabricNetworking.sendToAll(

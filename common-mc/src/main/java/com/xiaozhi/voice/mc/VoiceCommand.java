@@ -11,6 +11,8 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import com.xiaozhi.voice.protocol.packet.GroupAction;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,6 +53,22 @@ public final class VoiceCommand {
 
         /** 语音服务状态摘要，用于 /xiaozhivoice status。 */
         String statusSummary();
+
+        /** 执行群组动作（命令与网络包共用同一实现）。 */
+        com.xiaozhi.voice.server.GroupManager.Result groupAction(
+                java.util.UUID playerId,
+                com.xiaozhi.voice.protocol.packet.GroupAction action,
+                String groupId, String password, java.util.UUID target, boolean open);
+
+        /** 玩家所在群组，不在群组返回 null。 */
+        com.xiaozhi.voice.protocol.data.VoiceGroup groupOf(java.util.UUID playerId);
+
+        /** 公开群组列表。 */
+        java.util.List<com.xiaozhi.voice.protocol.data.VoiceGroup> publicGroups();
+
+        /** 解散群组（仅所有者）。 */
+        com.xiaozhi.voice.server.GroupManager.Result disbandGroup(
+                java.util.UUID playerId, String groupId);
     }
 
     /**
@@ -61,14 +79,24 @@ public final class VoiceCommand {
      */
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher,
                                 ServerContext context) {
+        // 根命令不设权限：群组功能所有玩家都能用。
+        // 配置相关子命令各自 requires(2)，避免普通玩家改服配置。
         dispatcher.register(
                 Commands.literal(ConfigEditor.COMMAND_ROOT)
-                        .requires(source -> source.hasPermission(2))
-                        // 无参数 → 菜单
-                        .executes(ctx -> showMenu(ctx, context))
+                        // 无参数 → 配置菜单（仅 OP，因为能改配置）
+                        .executes(ctx -> {
+                            if (!ctx.getSource().hasPermission(2)) {
+                                ctx.getSource().sendFailure(ConfigMenuRenderer.error(
+                                        "只有 OP 能打开配置菜单。查看自己的群组请用 "
+                                                + "/" + ConfigEditor.COMMAND_ROOT + " group"));
+                                return 0;
+                            }
+                            return showMenu(ctx, context);
+                        })
 
                         // set <key> <value>
                         .then(Commands.literal("set")
+                                .requires(source -> source.hasPermission(2))
                                 .then(Commands.argument("key", StringArgumentType.word())
                                         .suggests((ctx, builder) ->
                                                 SharedSuggestionProvider.suggest(
@@ -94,6 +122,7 @@ public final class VoiceCommand {
 
                         // reset <key>
                         .then(Commands.literal("reset")
+                                .requires(source -> source.hasPermission(2))
                                 .then(Commands.argument("key", StringArgumentType.word())
                                         .suggests((ctx, builder) ->
                                                 SharedSuggestionProvider.suggest(
@@ -101,14 +130,176 @@ public final class VoiceCommand {
                                         .executes(ctx -> resetOne(ctx, context))))
 
                         .then(Commands.literal("resetall")
+                                .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> resetAll(ctx, context)))
 
                         .then(Commands.literal("push")
+                                .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> push(ctx, context)))
 
                         .then(Commands.literal("status")
+                                .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> status(ctx, context)))
+
+                        // ── 群组（所有玩家可用）──────────────────────
+                        .then(Commands.literal("group")
+                                .then(Commands.literal("create")
+                                        .then(Commands.argument("name",
+                                                        StringArgumentType.word())
+                                                .executes(ctx -> groupCreate(ctx, context, ""))
+                                                .then(Commands.argument("password",
+                                                                StringArgumentType.word())
+                                                        .executes(ctx -> groupCreate(ctx, context,
+                                                                StringArgumentType.getString(
+                                                                        ctx, "password"))))))
+                                .then(Commands.literal("join")
+                                        .then(Commands.argument("id",
+                                                        StringArgumentType.word())
+                                                .executes(ctx -> groupJoin(ctx, context, ""))
+                                                .then(Commands.argument("password",
+                                                                StringArgumentType.word())
+                                                        .executes(ctx -> groupJoin(ctx, context,
+                                                                StringArgumentType.getString(
+                                                                        ctx, "password"))))))
+                                .then(Commands.literal("leave")
+                                        .executes(ctx -> groupLeave(ctx, context)))
+                                .then(Commands.literal("list")
+                                        .executes(ctx -> groupList(ctx, context)))
+                                .then(Commands.literal("disband")
+                                        .executes(ctx -> groupDisband(ctx, context)))
+                                .then(Commands.literal("kick")
+                                        .then(Commands.argument("player",
+                                                        net.minecraft.commands.arguments
+                                                                .EntityArgument.player())
+                                                .executes(ctx -> groupKick(ctx, context)))))
         );
+    }
+
+    // ── 群组子命令 ──────────────────────────────────────────
+
+    private static int groupCreate(CommandContext<CommandSourceStack> ctx,
+                                   ServerContext context, String password) {
+        ServerPlayer player = playerOf(ctx);
+        if (player == null) {
+            return 0;
+        }
+        String name = StringArgumentType.getString(ctx, "name");
+        // 默认公开：方便队友用 ID 直接加入。私密群组用 set 命令改造（后续扩展）
+        var r = context.groupAction(player.getUUID(),
+                GroupAction.CREATE, name, password, null, true);
+        return reply(ctx, r);
+    }
+
+    private static int groupJoin(CommandContext<CommandSourceStack> ctx,
+                                 ServerContext context, String password) {
+        ServerPlayer player = playerOf(ctx);
+        if (player == null) {
+            return 0;
+        }
+        String id = StringArgumentType.getString(ctx, "id");
+        var r = context.groupAction(player.getUUID(),
+                GroupAction.JOIN, id, password, null, false);
+        return reply(ctx, r);
+    }
+
+    private static int groupLeave(CommandContext<CommandSourceStack> ctx,
+                                  ServerContext context) {
+        ServerPlayer player = playerOf(ctx);
+        if (player == null) {
+            return 0;
+        }
+        return reply(ctx, context.groupAction(player.getUUID(),
+                GroupAction.LEAVE, "", "", null, false));
+    }
+
+    private static int groupDisband(CommandContext<CommandSourceStack> ctx,
+                                    ServerContext context) {
+        ServerPlayer player = playerOf(ctx);
+        if (player == null) {
+            return 0;
+        }
+        var group = context.groupOf(player.getUUID());
+        if (group == null) {
+            ctx.getSource().sendFailure(ConfigMenuRenderer.error("你不在任何群组中"));
+            return 0;
+        }
+        return reply(ctx, context.disbandGroup(player.getUUID(), group.id()));
+    }
+
+    private static int groupList(CommandContext<CommandSourceStack> ctx,
+                                 ServerContext context) {
+        var groups = context.publicGroups();
+        if (groups.isEmpty()) {
+            ctx.getSource().sendSuccess(() -> ConfigMenuRenderer.notice(
+                    "当前没有公开群组。用 /" + ConfigEditor.COMMAND_ROOT
+                            + " group create <名称> 创建一个", ChatFormatting.GRAY), false);
+            return 0;
+        }
+        ctx.getSource().sendSuccess(() -> ConfigMenuRenderer.notice(
+                "公开群组（" + groups.size() + " 个）：", ChatFormatting.GOLD), false);
+        for (var g : groups) {
+            ctx.getSource().sendSuccess(() -> Component.literal("  ")
+                    .append(Component.literal("[" + g.id() + "]")
+                            .withStyle(ChatFormatting.AQUA))
+                    .append(Component.literal(" " + g.name()
+                            + " · " + g.members().size() + " 人"
+                            + (g.passwordProtected() ? " · 有密码" : ""))
+                            .withStyle(ChatFormatting.GRAY)), false);
+        }
+        return groups.size();
+    }
+
+    private static int groupKick(CommandContext<CommandSourceStack> ctx,
+                                 ServerContext context) {
+        ServerPlayer player = playerOf(ctx);
+        if (player == null) {
+            return 0;
+        }
+        ServerPlayer target;
+        try {
+            target = net.minecraft.commands.arguments.EntityArgument
+                    .getPlayer(ctx, "player");
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            ctx.getSource().sendFailure(ConfigMenuRenderer.error("找不到该玩家"));
+            return 0;
+        }
+        var group = context.groupOf(player.getUUID());
+        if (group == null) {
+            ctx.getSource().sendFailure(ConfigMenuRenderer.error("你不在任何群组中"));
+            return 0;
+        }
+        return reply(ctx, context.groupAction(player.getUUID(),
+                GroupAction.KICK, group.id(), "", target.getUUID(), false));
+    }
+
+    private static ServerPlayer playerOf(CommandContext<CommandSourceStack> ctx) {
+        try {
+            return ctx.getSource().getPlayerOrException();
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            ctx.getSource().sendFailure(ConfigMenuRenderer.error("该命令只能由玩家执行"));
+            return null;
+        }
+    }
+
+    /** 统一输出群组操作结果。 */
+    private static int reply(CommandContext<CommandSourceStack> ctx,
+                             com.xiaozhi.voice.server.GroupManager.Result r) {
+        if (!r.success()) {
+            ctx.getSource().sendFailure(ConfigMenuRenderer.error(r.message()));
+            return 0;
+        }
+        if (!r.message().isEmpty()) {
+            ctx.getSource().sendSuccess(() -> ConfigMenuRenderer.success(r.message()), false);
+        }
+        if (r.group() != null) {
+            var g = r.group();
+            ctx.getSource().sendSuccess(() -> ConfigMenuRenderer.notice(
+                    "群组 " + g.name() + " [" + g.id() + "] · "
+                            + g.members().size() + " 人" + (g.open() ? " · 公开" : ""),
+                    ChatFormatting.AQUA), false);
+        }
+        return 1;
+    }
     }
 
     // ── 子命令实现 ──────────────────────────────────────────

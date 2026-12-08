@@ -16,6 +16,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -109,7 +110,17 @@ class McCodecTest {
 
         assertEquals(com.xiaozhi.voice.protocol.packet.GroupAction.CREATE, decoded.action());
         assertEquals("pw123", decoded.password());
-        assertNull(decoded.group());
+        // CREATE 时 groupId 字段承载群组名（服务端据此创建，再生成真正的 ID）
+        assertEquals("小队", decoded.groupId());
+        assertNotNull(decoded.group(), "应携带 open 标记");
+        assertFalse(decoded.group().open(), "传入 open=false 应被保留");
+    }
+
+    @Test
+    void groupCreateOpenFlagIsPreserved() {
+        GroupPacket p = GroupPacket.create("公开队", "", true);
+        GroupPacket decoded = (GroupPacket) McCodec.decode(McCodec.encode(p));
+        assertTrue(decoded.group().open());
     }
 
     @Test
