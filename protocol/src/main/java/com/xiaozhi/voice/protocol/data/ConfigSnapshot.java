@@ -25,7 +25,9 @@ public record ConfigSnapshot(
         int keepAlive,
         boolean spectatorInteraction,
         boolean forceVoiceChat,
-        boolean allowPings
+        boolean allowPings,
+        String attenuationModel,
+        String activationMode
 ) {
 
     /**
@@ -49,6 +51,9 @@ public record ConfigSnapshot(
         buf.writeBoolean(spectatorInteraction);
         buf.writeBoolean(forceVoiceChat);
         buf.writeBoolean(allowPings);
+        // 新增字段一律加在末尾，保持与 decode 和 record 声明顺序一致
+        buf.writeString(attenuationModel);
+        buf.writeString(activationMode);
     }
 
     public static ConfigSnapshot decode(PacketBuffer buf) {
@@ -66,7 +71,9 @@ public record ConfigSnapshot(
                 buf.readVarInt(),
                 buf.readBoolean(),
                 buf.readBoolean(),
-                buf.readBoolean()
+                buf.readBoolean(),
+                buf.readString(),
+                buf.readString()
         );
     }
 

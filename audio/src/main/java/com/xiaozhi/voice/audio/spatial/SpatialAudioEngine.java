@@ -32,7 +32,24 @@ public class SpatialAudioEngine implements SafeCloseable {
 
     private final AlContext context;
     private final Map<UUID, SpatialSource> sources = new ConcurrentHashMap<>();
-    private final Attenuation attenuation;
+
+    /**
+     * 每个声源的位置与最大距离，用于每帧重算增益。
+     *
+     * <p>为什么单独存一份：SpatialSource 只管 OpenAL 句柄，
+     * 不想让它依赖 McVec 之类的东西；而且算增益是引擎的职责。
+     */
+    private final Map<UUID, SourceState> sourceStates = new ConcurrentHashMap<>();
+
+    /** 声源位置 + 服务端给的可听距离。 */
+    private record SourceState(Vec3 position, float maxDistance) {
+    }
+
+    /** 衰减模型。可热切换（服务端配置变更时）。 */
+    private volatile Attenuation attenuation;
+
+    /** 监听者（相机）位置，用于算距离。 */
+    private volatile Vec3 listenerPosition;
 
     private volatile boolean closed;
     private long lastCleanup;
@@ -57,6 +74,7 @@ public class SpatialAudioEngine implements SafeCloseable {
         if (closed) {
             return;
         }
+        this.listenerPosition = position;
         AL10.alListener3f(AL10.AL_POSITION,
                 (float) position.x(), (float) position.y(), (float) position.z());
 
@@ -94,11 +112,15 @@ public class SpatialAudioEngine implements SafeCloseable {
         }
         source.setPosition(position.x(), position.y(), position.z());
         source.setMaxDistance(maxDistance);
+        sourceStates.put(speakerId, new SourceState(position, maxDistance));
+        // 立刻按当前距离设一次增益，避免第一帧以全音量播出去再突然变小
+        applyGain(speakerId, source);
         source.queuePcm(pcm);
     }
 
     /** 玩家离开或停止说话时清除其声源。 */
     public void remove(UUID speakerId) {
+        sourceStates.remove(speakerId);
         SpatialSource source = sources.remove(speakerId);
         if (source != null) {
             source.close();
@@ -114,12 +136,35 @@ public class SpatialAudioEngine implements SafeCloseable {
         if (closed) {
             return;
         }
+        // 增益每帧更新：玩家在移动，距离一直在变。
+        // 这一步不能像清理那样限流，否则音量会一跳一跳的。
+        updateGains();
+
         long now = System.currentTimeMillis();
         if (now - lastCleanup < 1_000L) {
             return;
         }
         lastCleanup = now;
         cleanup(false);
+    }
+
+    /** 按当前监听者位置重算单个声源的增益。 */
+    private void applyGain(UUID speakerId, SpatialSource source) {
+        Vec3 listener = listenerPosition;
+        SourceState state = sourceStates.get(speakerId);
+        if (listener == null || state == null) {
+            return;
+        }
+        float distance = (float) listener.distanceTo(state.position());
+        source.setGain(attenuation.gain(distance, state.maxDistance()));
+    }
+
+    /** 重算所有声源的增益。 */
+    private void updateGains() {
+        if (listenerPosition == null) {
+            return;
+        }
+        sources.forEach((id, source) -> applyGain(id, source));
     }
 
     private void cleanup(boolean aggressive) {
@@ -144,6 +189,18 @@ public class SpatialAudioEngine implements SafeCloseable {
 
     public Attenuation attenuation() {
         return attenuation;
+    }
+
+    /**
+     * 切换衰减模型。
+     *
+     * <p>下一帧 {@link #tick()} 就会用新模型重算所有声源增益，
+     * 不需要重连或重启。
+     */
+    public void setAttenuation(Attenuation model) {
+        if (model != null) {
+            this.attenuation = model;
+        }
     }
 
     @Override

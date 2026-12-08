@@ -62,6 +62,26 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
         MinecraftForge.EVENT_BUS.addListener(
                 (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
                         NeoForgeClient.onLeave());
+        // HUD：左上角显示说话状态 / 群组 / 附近说话人数
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.RenderGuiEvent.Post e) -> {
+            var mgr = NeoForgeVoice.clientManager();
+            if (mgr == null) {
+                return;
+            }
+            var info = mgr.hudInfo();
+            var lines = com.xiaozhi.voice.client.HudRenderer.lines(info);
+            if (lines.isEmpty()) {
+                return;
+            }
+            var gui = e.getGuiGraphics();
+            var font = Minecraft.getInstance().font;
+            int y = 4;
+            for (int i = 0; i < lines.size(); i++) {
+                gui.drawString(font, lines.get(i), 4, y,
+                        com.xiaozhi.voice.client.HudRenderer.colorFor(info, i));
+                y += 10;
+            }
+        });
     }
 
     static ClientManager createManager(UUID playerId) {

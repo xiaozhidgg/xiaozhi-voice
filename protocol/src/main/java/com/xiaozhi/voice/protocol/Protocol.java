@@ -9,7 +9,14 @@ package com.xiaozhi.voice.protocol;
 public final class Protocol {
 
     /** 协议版本，握手时校验，不兼容则拒绝连接。 */
-    public static final int VERSION = 1;
+    /**
+     * 协议版本。
+     *
+     * <p>2：ConfigSnapshot 增加 attenuationModel / activationMode 两个字段。
+     * 包结构变了，老客户端会被 WelcomePacket 的版本校验拒绝——
+     * 这是有意的：宁可明确要求升级，也不要让客户端按旧结构解析出错位的数据。
+     */
+    public static final int VERSION = 2;
 
     /** 默认 UDP 语音端口。 */
     public static final int DEFAULT_VOICE_PORT = 24454;

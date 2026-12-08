@@ -189,7 +189,8 @@ class ClientManagerTest {
     private static ConfigSnapshot snapshot(int port, double maxDist) {
         return new ConfigSnapshot(
                 Protocol.VERSION, port, "", maxDist, 24.0, -1.0,
-                "VOIP", 1275, true, true, 1000, false, false, true);
+                "VOIP", 1275, true, true, 1000, false, false, true,
+                "LINEAR", "PUSH_TO_TALK");
     }
 
     /** 测试环境。 */

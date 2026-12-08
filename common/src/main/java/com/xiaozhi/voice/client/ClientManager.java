@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,6 +66,20 @@ public class ClientManager {
 
     // 服务端下发的配置
     private volatile ConfigSnapshot config;
+
+    /** 当前所在语音群组，不在群组时为 null。 */
+    private volatile com.xiaozhi.voice.protocol.data.VoiceGroup currentGroup;
+
+    /**
+     * 最近一次听到某玩家说话的时间戳。
+     *
+     * <p>HUD 用它显示"谁在说话"。用时间戳而非布尔标志：
+     * 音频包是离散到达的，只看最后一包判断不出"已经停了"。
+     */
+    private final Map<UUID, Long> lastHeard = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 超过这么久没收到音频，就算他不在说话了。 */
+    private static final long SPEAKING_TIMEOUT_MS = 500L;
     private volatile byte[] secret;
     private volatile InetSocketAddress voiceAddress;
 
@@ -100,6 +115,7 @@ public class ClientManager {
      */
     public void initialize() {
         try {
+            // 配置可能还没下发，先用线性；onConfig 到了再换成服务端指定的模型
             audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
             decoder = new LwjglOpusDecoder();
             microphone = new Microphone(null);  // null = 默认设备
@@ -158,6 +174,8 @@ public class ClientManager {
             onError(error);
         } else if (packet instanceof PlayerStatePacket state) {
             onPlayerState(state);
+        } else if (packet instanceof com.xiaozhi.voice.protocol.packet.GroupPacket group) {
+            onGroup(group);
         } else {
             return false;
         }
@@ -211,6 +229,13 @@ public class ClientManager {
         ConfigSnapshot newConfig = packet.snapshot();
         ConfigSnapshot old = this.config;
         this.config = newConfig;
+
+        // 衰减模型变了要立刻生效（不重连、不重启）
+        Attenuation model = Attenuation.byName(newConfig.attenuationModel());
+        if (audioEngine != null && audioEngine.attenuation() != model) {
+            audioEngine.setAttenuation(model);
+            env.notifyPlayer("衰减模型切换为 " + newConfig.attenuationModel());
+        }
 
         if (old == null) {
             LOG.info("已接收服务端配置");
@@ -431,6 +456,7 @@ public class ClientManager {
             return;  // 说话者不在视野内
         }
         byte[] pcm = decoder.decode(sound.opusData());
+        lastHeard.put(sound.speakerId(), System.currentTimeMillis());
         audioEngine.play(sound.speakerId(), speaker.position(), pcm, sound.maxDistance());
     }
 
@@ -453,27 +479,56 @@ public class ClientManager {
         // 空闲声源由 audioEngine.tick() 回收。
     }
 
+    /**
+     * 根据触发方式决定录音的启停。
+     *
+     * <p>两种模式：
+     * <ul>
+     *   <li><b>PUSH_TO_TALK</b>：按住键才录音，松开就停（默认）</li>
+     *   <li><b>VOICE_ACTIVITY</b>：录音常开，由 VAD 判断是否有人声，
+     *       没人声的帧在 {@link MicRecorder} 里直接丢弃不发包。
+     *       免按键，但会一直占用麦克风</li>
+     * </ul>
+     *
+     * <p>两种模式下耳语都是独立键位，随时可切。
+     */
     private void updateTalking() {
         if (recorder == null || voiceClient == null) {
             return;
         }
-        boolean pushToTalk = env.isPushToTalkDown();
-        boolean shouldTalk = pushToTalk;
-        boolean newWhisper = env.isWhisperDown();
 
+        // 耳语键在两种模式下都生效
+        boolean newWhisper = env.isWhisperDown();
         if (newWhisper != whispering) {
             whispering = newWhisper;
             reportState();
         }
 
-        if (shouldTalk && !talking) {
-            talking = true;
-            recorder.start();
-            reportState();
-        } else if (!shouldTalk && talking) {
-            talking = false;
-            recorder.stop();
-            reportState();
+        ConfigSnapshot cfg = config;
+        boolean voiceActivated = cfg != null
+                && "VOICE_ACTIVITY".equalsIgnoreCase(cfg.activationMode());
+
+        if (voiceActivated) {
+            // 录音常开，是否"在说话"完全由 VAD 决定
+            if (!recorder.isRecording()) {
+                recorder.start();
+            }
+            boolean speaking = recorder.isSpeechDetected();
+            if (speaking != talking) {
+                talking = speaking;
+                reportState();
+            }
+        } else {
+            boolean shouldTalk = env.isPushToTalkDown();
+            if (shouldTalk && !talking) {
+                talking = true;
+                recorder.start();
+                reportState();
+            } else if (!shouldTalk && talking) {
+                talking = false;
+                recorder.stop();
+                reportState();
+            }
         }
     }
 
@@ -517,6 +572,80 @@ public class ClientManager {
         lastStateReport = now;
         env.sendToServer(new PlayerStatePacket(playerId,
                 new PlayerVoiceState(false, false, whispering, null)));
+    }
+
+    /** 处理群组状态更新。 */
+    private void onGroup(com.xiaozhi.voice.protocol.packet.GroupPacket packet) {
+        var GROUP = com.xiaozhi.voice.protocol.packet.GroupAction.UPDATE;
+        if (packet.action() != GROUP) {
+            return;
+        }
+        var previous = this.currentGroup;
+        this.currentGroup = packet.group();
+
+        // 退出或更换群组时，把旧群组的成员提示清掉
+        if (packet.group() == null && previous != null) {
+            env.notifyPlayer("已离开群组 " + previous.name());
+        }
+    }
+
+    /** 当前群组，不在群组返回 null。HUD 用。 */
+    public com.xiaozhi.voice.protocol.data.VoiceGroup currentGroup() {
+        return currentGroup;
+    }
+
+    /**
+     * 当前正在说话的玩家（含自己）。
+     *
+     * @param limit 最多返回几个
+     */
+    public List<UUID> activeSpeakers(int limit) {
+        long now = System.currentTimeMillis();
+        List<UUID> out = new java.util.ArrayList<>(limit);
+        lastHeard.forEach((id, ts) -> {
+            if (now - ts <= SPEAKING_TIMEOUT_MS && out.size() < limit) {
+                out.add(id);
+            }
+        });
+        return out;
+    }
+
+    /**
+     * HUD 要显示的信息。
+     *
+     * <p>只给结构化数据，不拼字符串——拼接和渲染交给各平台，
+     * 这样每处都能按自己的字体/语言习惯来。
+     *
+     * @param talking         自己是否在说话
+     * @param whispering      是否耳语模式
+     * @param groupName       群组名，不在群组为 null
+     * @param groupSize       群组人数
+     * @param nearbySpeakers  附近正在说话的人数（不含自己）
+     * @param activationMode  PUSH_TO_TALK / VOICE_ACTIVITY
+     */
+    public record HudInfo(boolean talking, boolean whispering, String groupName,
+                          int groupSize, int nearbySpeakers, String activationMode) {
+    }
+
+    /** 生成 HUD 数据。未连接时返回 null（不显示）。 */
+    public HudInfo hudInfo() {
+        if (config == null || voiceClient == null || !voiceClient.isConnected()) {
+            return null;
+        }
+        int speakers = 0;
+        for (UUID id : activeSpeakers(64)) {
+            if (!id.equals(playerId)) {
+                speakers++;
+            }
+        }
+        var group = currentGroup;
+        return new HudInfo(
+                talking,
+                whispering,
+                group == null ? null : group.name(),
+                group == null ? 0 : group.members().size(),
+                speakers,
+                config.activationMode());
     }
 
     public State state() {

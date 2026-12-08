@@ -97,6 +97,38 @@ class AttenuationTest {
     }
 
     @Test
+    void thresholdKeepsFullVolumeInsideRange() {
+        // 阈值型：范围内任何距离都是全音量，没有渐变
+        assertEquals(1.0F, Attenuation.THRESHOLD.gain(0F, 48F), 0.001F);
+        assertEquals(1.0F, Attenuation.THRESHOLD.gain(24F, 48F), 0.001F);
+        assertEquals(1.0F, Attenuation.THRESHOLD.gain(47.9F, 48F), 0.001F);
+    }
+
+    @Test
+    void thresholdSilencesAtBoundary() {
+        assertEquals(0.0F, Attenuation.THRESHOLD.gain(48F, 48F), 0.001F);
+        assertEquals(0.0F, Attenuation.THRESHOLD.gain(100F, 48F), 0.001F);
+    }
+
+    @Test
+    void thresholdDiffersFromLinearInMidRange() {
+        // 同样在 24 格：线性只剩一半，阈值仍是满音量
+        assertEquals(0.5F, Attenuation.LINEAR.gain(24F, 48F), 0.001F);
+        assertEquals(1.0F, Attenuation.THRESHOLD.gain(24F, 48F), 0.001F);
+    }
+
+    @Test
+    void thresholdHandlesZeroRange() {
+        assertEquals(0.0F, Attenuation.THRESHOLD.gain(0F, 0F), 0.001F);
+    }
+
+    @Test
+    void byNameResolvesThreshold() {
+        assertEquals(Attenuation.THRESHOLD, Attenuation.byName("threshold"));
+        assertEquals(Attenuation.THRESHOLD, Attenuation.byName("THRESHOLD"));
+    }
+
+    @Test
     void byNameFallsBackToLinear() {
         assertEquals(Attenuation.LINEAR, Attenuation.byName(null));
         assertEquals(Attenuation.LINEAR, Attenuation.byName("unknown"));

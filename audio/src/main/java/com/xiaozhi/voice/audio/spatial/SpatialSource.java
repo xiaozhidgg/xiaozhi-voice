@@ -48,7 +48,11 @@ public class SpatialSource implements SafeCloseable {
         AL10.alSourcef(sourceId, AL10.AL_GAIN, gain);
         // 用 OpenAL 内置线性衰减：distance=0 时 1.0，distance>=maxDistance 时 0
         AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, 0F);
-        AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 1F);
+        // rolloff = 0：关掉 OpenAL 内置的距离衰减。
+        // 衰减完全由 Attenuation 模型算好、通过 AL_GAIN 设置，
+        // 否则换模型（线性/反比/阈值）不会有任何效果。
+        // 3D 定位（左右声道、方向感）不受影响，那由 position 决定。
+        AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0F);
         AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, maxDistance);
         AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE);
         AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);

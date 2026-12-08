@@ -236,7 +236,9 @@ public class ConfigStore {
                 getInt(ConfigKey.KEEP_ALIVE),
                 getBoolean(ConfigKey.SPECTATOR_INTERACTION),
                 getBoolean(ConfigKey.FORCE_VOICE_CHAT),
-                getBoolean(ConfigKey.ALLOW_PINGS));
+                getBoolean(ConfigKey.ALLOW_PINGS),
+                getString(ConfigKey.ATTENUATION_MODEL),
+                getString(ConfigKey.ACTIVATION_MODE));
     }
 
     /** 按生效方式筛出配置项，用于决定改完后要不要推送。 */

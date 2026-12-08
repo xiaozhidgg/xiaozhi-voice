@@ -67,11 +67,15 @@ class McCodecTest {
     void configRoundTrip() {
         ConfigSnapshot snap = new ConfigSnapshot(
                 Protocol.VERSION, 24454, "host", 48.0, 24.0, -1.0,
-                "VOIP", 1275, true, true, 1000, false, false, true);
+                "VOIP", 1275, true, true, 1000, false, false, true,
+                "INVERSE", "VOICE_ACTIVITY");
         ConfigPacket decoded = (ConfigPacket) McCodec.decode(
                 McCodec.encode(new ConfigPacket(snap)));
 
         assertEquals(snap, decoded.snapshot());
+        // 新增的两个字段要能原样往返
+        assertEquals("INVERSE", decoded.snapshot().attenuationModel());
+        assertEquals("VOICE_ACTIVITY", decoded.snapshot().activationMode());
     }
 
     @Test

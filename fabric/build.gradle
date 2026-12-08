@@ -44,6 +44,8 @@ dependencies {
     // 按键绑定：KeyBindingHelper 在这个模块里。
     // 不加的话编译期就找不到类（本地没编过所以直到 CI 才暴露）。
     modImplementation fabricApi.module('fabric-key-binding-api-v1', rootProject.versions.fabric_api)
+    // HUD 渲染：HudRenderCallback 在这个模块里
+    modImplementation fabricApi.module('fabric-rendering-v1', rootProject.versions.fabric_api)
 
     // 平台无关的业务逻辑（服务端转发、客户端管线），以及底层依赖
     implementation project(':common')

@@ -45,6 +45,15 @@ public enum ConfigKey {
             "VOIP", 0, 0, List.of("VOIP", "AUDIO"),
             "Opus 编码模式。VOIP 针对人声优化，AUDIO 保留更多频段"),
 
+    ATTENUATION_MODEL("attenuation_model", "衰减模型", ValueKind.ENUM, ApplyMode.PUSH,
+            "LINEAR", 0, 0, List.of("LINEAR", "INVERSE", "THRESHOLD"),
+            "距离衰减曲线。LINEAR 线性均匀；INVERSE 近处清晰、远处降得快；"
+                    + "THRESHOLD 阈值内不衰减、超出立刻静音"),
+
+    ACTIVATION_MODE("activation_mode", "触发方式", ValueKind.ENUM, ApplyMode.PUSH,
+            "PUSH_TO_TALK", 0, 0, List.of("PUSH_TO_TALK", "VOICE_ACTIVITY"),
+            "PUSH_TO_TALK 按住键才发送；VOICE_ACTIVITY 检测到人声自动发送（免按键）"),
+
     MTU_SIZE("mtu_size", "MTU", ValueKind.INT, ApplyMode.PUSH,
             1275, 256, 1400, null,
             "单个音频包最大字节数。网络差时调小可减少丢包"),

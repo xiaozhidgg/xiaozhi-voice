@@ -89,6 +89,30 @@ public final class FabricClient implements ClientEnvironment {
                 manager.tick();
             }
         });
+
+        registerHud();
+    }
+
+    /** 左上角 HUD：自己的说话状态、群组、附近说话人数。 */
+    private static void registerHud() {
+        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT
+                .register((gui, tickDelta) -> {
+                    if (manager == null) {
+                        return;
+                    }
+                    var info = manager.hudInfo();
+                    var lines = com.xiaozhi.voice.client.HudRenderer.lines(info);
+                    if (lines.isEmpty()) {
+                        return;
+                    }
+                    var font = Minecraft.getInstance().font;
+                    int y = 4;
+                    for (int i = 0; i < lines.size(); i++) {
+                        gui.drawString(font, lines.get(i), 4, y,
+                                com.xiaozhi.voice.client.HudRenderer.colorFor(info, i));
+                        y += 10;
+                    }
+                });
     }
 
     private static void dispatch(McPacket packet) {
