@@ -123,6 +123,6 @@ public final class FabricNetworking {
     /** 客户端能否发送（判断服务端是否装了 mod）。 */
     public static boolean canSendToServer() {
         return net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
-                .getSendable(CHANNEL);
+                .canSend(CHANNEL);
     }
 }

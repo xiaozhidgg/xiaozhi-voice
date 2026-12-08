@@ -30,7 +30,9 @@ public final class FabricServer {
     public static void init() {
         ServerLifecycleEvents.SERVER_STARTING.register(s -> {
             server = s;
-            Path configDir = s.getServerDirectory().resolve("config").resolve("xiaozhi-voice");
+            // 1.20.1 的 getServerDirectory() 返回 File（1.21.1 才改成 Path）
+            Path configDir = s.getServerDirectory().toPath()
+                    .resolve("config").resolve("xiaozhi-voice");
 
             manager = new VoiceServerManager(new VoiceServerManager.McPacketSender() {
                 @Override
