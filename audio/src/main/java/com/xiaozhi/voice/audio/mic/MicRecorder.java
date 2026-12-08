@@ -1,0 +1,97 @@
+package com.xiaozhi.voice.audio.mic;
+
+import com.xiaozhi.voice.audio.AudioFormat;
+import com.xiaozhi.voice.audio.api.OpusEncoder;
+import com.xiaozhi.voice.audio.api.SafeCloseable;
+import com.xiaozhi.voice.audio.opus.LwjglOpusEncoder;
+import com.xiaozhi.voice.audio.util.ThreadUtil;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * 麦克风录音线程：采集 → 编码 → 回调。
+ *
+ * <p>改编自 MC-U-Team/Voice-Chat 的 {@code MicroRecorder}（Apache-2.0），修改点：
+ * <ul>
+ *   <li>用 {@link AtomicBoolean} 替代 volatile boolean，保证可见性与关闭同步</li>
+ *   <li>关闭时发送静音帧通知对端结束，且不会在已关闭后继续回调</li>
+ *   <li>编码结果为空（编码失败）时跳过，不发送空包</li>
+ * </ul>
+ */
+public class MicRecorder implements SafeCloseable {
+
+    private final Microphone microphone;
+    private final OpusEncoder encoder;
+    private final Consumer<byte[]> packetConsumer;
+    private final ExecutorService executor;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+
+    private volatile boolean closed;
+
+    public MicRecorder(Microphone microphone, Consumer<byte[]> packetConsumer) {
+        this(microphone, packetConsumer, new LwjglOpusEncoder());
+    }
+
+    public MicRecorder(Microphone microphone, Consumer<byte[]> packetConsumer, OpusEncoder encoder) {
+        this.microphone = microphone;
+        this.packetConsumer = packetConsumer;
+        this.encoder = encoder;
+        this.executor = Executors.newSingleThreadExecutor(
+                ThreadUtil.daemonFactory("xiaozhi-voice-mic"));
+    }
+
+    /** 开始录音。重复调用无副作用。 */
+    public void start() {
+        if (closed || !running.compareAndSet(false, true)) {
+            return;
+        }
+        executor.execute(this::loop);
+    }
+
+    private void loop() {
+        byte[] pcm = new byte[AudioFormat.FRAME_BYTES];
+        while (running.get() && !Thread.currentThread().isInterrupted()) {
+            if (!microphone.isAvailable()) {
+                // 无设备时空转会把 CPU 吃满，这里睡一帧时长
+                ThreadUtil.sleep(AudioFormat.FRAME_MILLIS);
+                continue;
+            }
+            microphone.read(pcm);
+            byte[] opus = encoder.encode(pcm);
+            if (opus.length > 0 && running.get()) {
+                packetConsumer.accept(opus);
+            }
+        }
+    }
+
+    /** 停止录音，并向对端发送静音帧表示说话结束。 */
+    public void stop() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        microphone.flush();
+        // 发送 5 帧静音，确保对端缓冲播放完毕后静音，不残留尾音
+        for (int i = 0; i < 5; i++) {
+            packetConsumer.accept(encoder.silence());
+            ThreadUtil.sleep(AudioFormat.FRAME_MILLIS);
+        }
+    }
+
+    public boolean isRecording() {
+        return running.get();
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        stop();
+        executor.shutdownNow();
+        encoder.close();
+    }
+}

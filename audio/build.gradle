@@ -1,25 +1,45 @@
 // 音频底层：无 Minecraft 依赖，可独立测试
-// 复用部分改编自 MC-U-Team/Voice-Chat（Apache-2.0），见 audio/LICENSE
+// 复用部分改编自 MC-U-Team/Voice-Chat（Apache-2.0），见 audio/LICENSE 与 NOTICE.md
+
+def lwjglVersion = '3.3.3'
 
 dependencies {
-    // LWJGL Opus 编解码绑定（复用部分依赖它）
-    implementation 'org.lwjgl:lwjgl-opus:3.3.3'
-    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-windows'
-    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-linux'
-    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-macos'
+    // LWJGL core（opus / openal 都依赖它）
+    implementation "org.lwjgl:lwjgl:${lwjglVersion}"
+    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-windows"
+    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-macos"
 
-    // LWJGL OpenAL：3D 空间音频（P1-6，自研部分依赖它）
-    implementation 'org.lwjgl:lwjgl-openal:3.3.3'
-    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-windows'
-    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-linux'
-    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-macos'
+    // Opus 编解码绑定
+    implementation "org.lwjgl:lwjgl-opus:${lwjglVersion}"
+    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-windows"
+    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-macos"
+
+    // OpenAL：3D 空间音频
+    implementation "org.lwjgl:lwjgl-openal:${lwjglVersion}"
+    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-windows"
+    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-macos"
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    // 测试也要能加载 native
+    testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-windows"
+    testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
+    testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-macos"
+    testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-windows"
+    testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-linux"
+    testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-macos"
 }
 
 test {
     useJUnitPlatform()
-    // 无音频设备的 CI 环境会跳过设备相关测试
+    // CI 无音频设备：涉及设备/OpenAL 上下文的测试用 assumption 自动跳过
     systemProperty 'java.awt.headless', 'true'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
 }
