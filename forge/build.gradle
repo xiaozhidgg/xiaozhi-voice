@@ -44,6 +44,17 @@ dependencies {
     implementation project(':common')
 }
 
+sourceSets {
+    main {
+        java {
+            // MC 层共享代码（命令、菜单渲染、服务端管理器）
+            srcDirs += ['../common-mc/src/main/java']
+            // 版本专用适配代码（网络 API 在 1.20.5 后完全重写，无法共用）
+            srcDirs += ["src/${rootProject.mcVersion.replace('.', '_')}/java"]
+        }
+    }
+}
+
 processResources {
     def props = [
             mod_id         : project.mod_id,

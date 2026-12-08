@@ -70,6 +70,11 @@ dependencies {
 sourceSets {
     main {
         java {
+            // MC 层共享代码（命令、菜单渲染、服务端管理器）
+            srcDirs += ['../common-mc/src/main/java']
+            // 版本专用适配代码（网络 API 在 1.20.5 后完全重写，无法共用）
+            srcDirs += ["src/${rootProject.mcVersion.replace('.', '_')}/java"]
+
             // NeoForge 1.20.1 包名是 net.minecraftforge，1.20.2+ 才是 net.neoforged。
             // 两个入口类互斥，按版本只编译其中一个。
             if (rootProject.versions.moddevgradle) {
