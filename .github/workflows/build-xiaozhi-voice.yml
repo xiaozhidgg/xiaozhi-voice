@@ -3,6 +3,9 @@ name: Build xiaozhi-voice
 on:
   push:
     branches: [ main, master ]
+    # 必须显式列出 tags，否则只写 branches 时 tag push 完全不触发。
+    # release job 靠 refs/tags/v* 判断，少了这条就打 tag 也没反应。
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
