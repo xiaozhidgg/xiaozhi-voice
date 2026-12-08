@@ -7,7 +7,12 @@ buildscript {
         mavenCentral()
         gradlePluginPortal()
     }
-    dependencies {
+    // jar 名称带上平台与 MC 版本，避免 1.20.1 和 1.21.1 的产物同名
+base {
+    archivesName = "xiaozhi-voice-fabric-${rootProject.mcVersion}"
+}
+
+dependencies {
         classpath "net.fabricmc:fabric-loom:${rootProject.versions.loom}"
     }
 }

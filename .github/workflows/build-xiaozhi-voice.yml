@@ -128,3 +128,64 @@ jobs:
             common/build/reports/tests/test/
             common/build/test-results/test/
           if-no-files-found: warn
+
+  # 打 tag（v*）时自动创建 Release 并附上 6 个平台的 jar
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build, test ]
+    runs-on: ubuntu-latest
+    name: create release
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all jars
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          # 六个 artifact 合并到同一目录；jar 名带平台与 MC 版本，不会冲突
+          merge-multiple: true
+
+      - name: List artifacts
+        run: |
+          echo "共 $(find dist -name '*.jar' | wc -l) 个 jar"
+          find dist -name '*.jar' -printf '%f  (%s bytes)\n' | sort
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.jar
+          generate_release_notes: true
+          body: |
+            ## 安装
+
+            按你的组合下载对应的 jar：
+
+            | 加载器 | MC 版本 | 文件 |
+            |---|---|---|
+            | Fabric | 1.21.1 | `xiaozhi-voice-fabric-1.21.1-*.jar` |
+            | Fabric | 1.20.1 | `xiaozhi-voice-fabric-1.20.1-*.jar` |
+            | NeoForge | 1.21.1 | `xiaozhi-voice-neoforge-1.21.1-*.jar` |
+            | NeoForge | 1.20.1 | `xiaozhi-voice-neoforge-1.20.1-*.jar` |
+            | Forge | 1.21.1 | `xiaozhi-voice-forge-1.21.1-*.jar` |
+            | Forge | 1.20.1 | `xiaozhi-voice-forge-1.20.1-*.jar` |
+
+            服务端和**所有**客户端都要装同一个文件（协议需要两端都有 mod）。
+            没装 mod 的客户端仍能进服，只是听不到语音。
+
+            ## 使用
+
+            1. 把 jar 放进服务端 `mods/`，启动后生成 `config/xiaozhi-voice/server.toml`
+            2. OP 在游戏里执行 `/xiaozhivoice` 打开配置菜单（点 `[+]/[-]` 调整）
+            3. 客户端按住 **V** 说话，**V + 左Alt** 耳语
+            4. 群组：`/xiaozhivoice group create 队名`，队友 `/xiaozhivoice group join <ID>`
+
+            ## 主要功能
+
+            - 距离衰减语音：超出配置距离就听不到
+            - 服务端单点配置，客户端自动同步，改配置不用重启
+            - OP 游戏内改配置（聊天栏可点击菜单 + `set` 命令）
+            - 语音群组：同组无视距离
+            - 音质处理：自动增益、噪声门、语音活动检测（静音不发包省带宽）

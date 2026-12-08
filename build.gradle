@@ -48,7 +48,9 @@ allprojects {
     apply plugin: 'java-library'
 
     group = 'com.xiaozhi.voice'
-    version = "${mod_version}+${mcVersion}-${loaderType}"
+    // 纯版本号。平台区分交给各 loader 的 archivesName，
+    // 否则 jar 会叫 fabric-0.1.0+1.21.1-fabric.jar，既绕又难读。
+    version = mod_version
 
     repositories {
         mavenCentral()
