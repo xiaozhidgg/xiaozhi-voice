@@ -355,14 +355,25 @@ xiaozhi-voice/
 
 #### 平台适配进度
 
-| 目标 | 编译 | 语音功能 | 说明 |
+| 目标 | 编译 | 语音功能 | 网络 API |
 |---|---|---|---|
-| **fabric 1.21.1** | ✅ | ✅ **完整可用** | 服务端+客户端全链路 |
-| fabric 1.20.1 | ✅ | ❌ | 网络 API 待适配（旧 `PacketByteBuf` 体系） |
-| neoforge 1.21.1 | ✅ | ❌ | 待适配 `RegisterPayloadHandlersEvent` |
-| neoforge 1.20.1 | ✅ | ❌ | 待适配（且包名是 `net.minecraftforge`） |
-| forge 1.21.1 | ✅ | ❌ | 待适配 `SimpleChannel` |
-| forge 1.20.1 | ✅ | ❌ | 待适配 |
+| **fabric 1.21.1** | ✅ | ✅ **完整可用** | `CustomPacketPayload` + `PayloadTypeRegistry` |
+| **fabric 1.20.1** | ✅ | ✅ **完整可用** | `Identifier` + `PacketByteBuf` |
+| **neoforge 1.21.1** | ✅ | ✅ **完整可用** | `RegisterPayloadHandlersEvent` |
+| **forge 1.20.1** | ✅ | ✅ **完整可用** | `SimpleChannel` |
+| neoforge 1.20.1 | ✅ | ⚠️ 仅入口 | `SimpleChannel`（包名 `net.minecraftforge`） |
+| forge 1.21.1 | ✅ | ⚠️ 仅入口 | `ChannelBuilder`（待确认包名） |
+
+**2026-12-08 更新：4/6 完整可用。**
+
+剩下两个目标卡在 API 包名确认上：
+- **Forge 1.21.1**：移除了 `net.minecraftforge.network.SimpleChannel` 整套，
+  改为自己的 `ChannelBuilder`。从 NeoForge 推断包名不成立
+  （`net.minecraftforge.network.handling` / `.registration` 都不存在），
+  需对照 Forge 1.21.1 官方文档确认。
+- **NeoForge 1.20.1**：其网络 API 与 Forge 1.20.1 类似（`SimpleChannel`），
+  可以照搬 forge 1.20.1 的实现，只改包名 `net.minecraftforge` → 保持
+  `net.minecraftforge`（1.20.1 的 NeoForge 就是这个包名）。
 
 **为什么只有 1 个目标可用**：Fabric 在 MC 1.20.5 重写了整个网络 API
 （`PacketByteBuf` → `CustomPayload`），三平台又各有自己的通道注册方式。
@@ -464,3 +475,53 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 | 2026-12-08 | **P3 完成**：服务端 UDP + 距离衰减 63 个单测全过（含 11 个真实 UDP 端到端）。共 184 个测试 |
 | 2026-12-08 | **P4 完成**：客户端管线 89 个单测全过（含 10 个客户端 UDP）。共 210 个测试。修 WelcomePacket 版本校验 bug |
 | 2026-12-08 | **P5 完成**：OP 配置菜单 + 推送同步。核心需求三件全部落地（Fabric 1.21.1）。GUI 改为聊天栏菜单以避开 6 目标注册难题。共 235 个测试 |
+| 2026-12-08 | **C+B 完成**：音质增强（VAD/AGC/噪声门）+ 群组聊天。313 个测试 |
+| 2026-12-08 | **A 部分完成**：平台适配 4/6 可用（fabric×2、neoforge 1.21.1、forge 1.20.1） |
+
+---
+
+## C · 音质增强（2026-12-08 完成）
+
+| 组件 | 作用 | 关键设计 |
+|---|---|---|
+| `PcmStats` | RMS / 峰值 / 过零率 | 16-bit LE 采样读写，缩放带钳制 |
+| `VoiceActivityDetector` | 判断是否说话 | 自适应噪声底 + 过零率校验 + 双阈值挂起 |
+| `AutoGainControl` | 音量归一 | 降快升慢 + 软限幅（tanh）防削波 |
+| `NoiseGate` | 静音时压底噪 | 淡入淡出，避免咔哒声 |
+| `MicFilterChain` | 串联 | VAD → AGC → 门（顺序不可换） |
+
+**为什么不用 RNNoise**：需要额外 native 库，三平台 × 两版本的打包和加载
+都是负担。这套纯 Java 方案已能解决环境噪声与音量不均两个主要问题。
+
+**带宽收益**：非语音帧不发包，语音从恒定 ~400kbps 降到只有说话时才占。
+
+**参数教训**：噪声门 `releaseRate` 最初设 0.15，注释写"约 20 帧淡出"，
+实际 `0.85^20 ≈ 0.04` 远未到静音，需要 43 帧。已改为 0.25（约 24 帧 / 480ms）。
+
+---
+
+## B · 群组聊天（2026-12-08 完成）
+
+`GroupManager`：
+- 创建 / 加入 / 离开 / 踢人 / 转让 / 解散
+- 密码存 SHA-256（不存明文），群组对象里根本没有密码字段
+- 6 位 ID，去掉易混字符 I/O/0/1，便于口头分享
+- 所有者离开自动转移给第一个剩余成员；最后一人离开则解散
+- 群组是临时的，服务端重启即清空
+
+**命令**（普通玩家可用，不需要 OP）：
+```
+/xiaozhivoice group create <名称> [密码]
+/xiaozhivoice group join <ID> [密码]
+/xiaozhivoice group leave
+/xiaozhivoice group list
+/xiaozhivoice group kick <玩家>
+/xiaozhivoice group disband
+```
+
+**设计要点**：`applyGroupAction` 统一网络包与命令两条路径，
+避免"命令能做但界面做不到"的偏差。同组音频无视距离
+（`DistanceFilter` 早已支持，见 P3）。
+
+**删掉的死代码**：原设计的"每人最多创建 3 个群组"永远触发不了——
+`playerGroup` 已保证一人只能在一个群组，离开时所有权转移或群组解散。
