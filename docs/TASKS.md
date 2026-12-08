@@ -360,20 +360,35 @@ xiaozhi-voice/
 | **fabric 1.21.1** | ✅ | ✅ **完整可用** | `CustomPacketPayload` + `PayloadTypeRegistry` |
 | **fabric 1.20.1** | ✅ | ✅ **完整可用** | `Identifier` + `PacketByteBuf` |
 | **neoforge 1.21.1** | ✅ | ✅ **完整可用** | `RegisterPayloadHandlersEvent` |
-| **forge 1.20.1** | ✅ | ✅ **完整可用** | `SimpleChannel` |
-| neoforge 1.20.1 | ✅ | ⚠️ 仅入口 | `SimpleChannel`（包名 `net.minecraftforge`） |
-| forge 1.21.1 | ✅ | ⚠️ 仅入口 | `ChannelBuilder`（待确认包名） |
+| **neoforge 1.20.1** | ✅ | ✅ **完整可用** | `SimpleChannel`（包名全是 `net.minecraftforge`） |
+| **forge 1.21.1** | ✅ | ✅ **完整可用** | `ChannelBuilder` + `CustomPayloadEvent.Context` |
+| **forge 1.20.1** | ✅ | ✅ **完整可用** | `NetworkRegistry.ChannelBuilder` + `NetworkEvent.Context` |
 
-**2026-12-08 更新：4/6 完整可用。**
+**2026-12-08 更新：6/6 全部完整可用。**
 
-剩下两个目标卡在 API 包名确认上：
-- **Forge 1.21.1**：移除了 `net.minecraftforge.network.SimpleChannel` 整套，
-  改为自己的 `ChannelBuilder`。从 NeoForge 推断包名不成立
-  （`net.minecraftforge.network.handling` / `.registration` 都不存在），
-  需对照 Forge 1.21.1 官方文档确认。
-- **NeoForge 1.20.1**：其网络 API 与 Forge 1.20.1 类似（`SimpleChannel`），
-  可以照搬 forge 1.20.1 的实现，只改包名 `net.minecraftforge` → 保持
-  `net.minecraftforge`（1.20.1 的 NeoForge 就是这个包名）。
+#### 六个目标的 API 差异（查源码确认）
+
+| 组合 | 通道构建 | handler 上下文 |
+|---|---|---|
+| Fabric 1.21.1 | `PayloadTypeRegistry.playC2S().register(TYPE, CODEC)` | `ServerPlayNetworking.Context` |
+| Fabric 1.20.1 | `ServerPlayNetworking.registerGlobalReceiver(Identifier, ...)` | 裸 `PacketByteBuf` |
+| NeoForge 1.21.1 | `event.registrar("1").playToServer(TYPE, CODEC, handler)` | `IPayloadContext` |
+| NeoForge 1.20.1 | `NetworkRegistry.ChannelBuilder.named(...)`（同 Forge） | `NetworkEvent.Context` |
+| Forge 1.21.1 | `ChannelBuilder.named(...).networkProtocolVersion(int)` | `CustomPayloadEvent.Context` |
+| Forge 1.20.1 | `NetworkRegistry.ChannelBuilder.named(...)` | `NetworkEvent.Context` |
+
+#### 三个易错点（都踩过）
+
+1. **`ResourceLocation.fromNamespaceAndPath` 是 1.21 才有的**
+   1.20.1 要用 `new ResourceLocation(ns, path)`。
+   （Forge 1.20.1 刚好加了兼容方法，NeoForge 1.20.1 没有，所以只有后者报错。）
+
+2. **`ClientTickEvent` 在 Forge/NeoForge 是 `TickEvent.ClientTickEvent`**
+   内部类，不是独立顶层类；且用 `.phase == Phase.END` 判断 tick 阶段，
+   `.Post` / `.Pre` 是 NeoForge 1.21 才有的独立类。
+
+3. **`PacketDistributor.PLAYER.with()` 在 Forge 1.21.1 收 `ServerPlayer`**
+   而不是 `Supplier<ServerPlayer>`，与 1.20.1 和 NeoForge 都不同。
 
 **为什么只有 1 个目标可用**：Fabric 在 MC 1.20.5 重写了整个网络 API
 （`PacketByteBuf` → `CustomPayload`），三平台又各有自己的通道注册方式。
@@ -476,7 +491,7 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 | 2026-12-08 | **P4 完成**：客户端管线 89 个单测全过（含 10 个客户端 UDP）。共 210 个测试。修 WelcomePacket 版本校验 bug |
 | 2026-12-08 | **P5 完成**：OP 配置菜单 + 推送同步。核心需求三件全部落地（Fabric 1.21.1）。GUI 改为聊天栏菜单以避开 6 目标注册难题。共 235 个测试 |
 | 2026-12-08 | **C+B 完成**：音质增强（VAD/AGC/噪声门）+ 群组聊天。313 个测试 |
-| 2026-12-08 | **A 部分完成**：平台适配 4/6 可用（fabric×2、neoforge 1.21.1、forge 1.20.1） |
+| 2026-12-08 | **A 完成**：平台适配 6/6 全部可用。查 Forge 源码确认了 ChannelBuilder 的用法差异 |
 
 ---
 
