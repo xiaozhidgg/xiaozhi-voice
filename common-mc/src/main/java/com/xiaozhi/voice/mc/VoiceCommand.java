@@ -300,9 +300,8 @@ public final class VoiceCommand {
         }
         return 1;
     }
-    }
 
-    // ── 子命令实现 ──────────────────────────────────────────
+    // ── 配置子命令实现 ──────────────────────────────────────
 
     private static int showMenu(CommandContext<CommandSourceStack> ctx, ServerContext context) {
         List<Component> lines = ConfigMenuRenderer.build(context.config());
