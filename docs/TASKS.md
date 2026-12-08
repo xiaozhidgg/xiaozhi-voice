@@ -204,6 +204,44 @@ xiaozhi-voice/
 
 **验收**：两个测试客户端互相收发音频包；距离超过配置值时包被丢弃。
 
+**✅ P3 已完成（2026-12-08）**：63 个单测全过（含 11 个真实 UDP 端到端）。
+
+**实际交付**（与原计划的类名差异）：
+| 计划 | 实际 |
+|---|---|
+| `Auth` | `Authenticator`（更准确：它管密钥签发与验证，不只是"认证动作"） |
+| `PacketRouter` | 合并进 `VoiceServer`（转发逻辑与 socket 强耦合，拆开反而要多传状态） |
+| `DistanceCalc` | `DistanceFilter`（它不只算距离，还做完整转发决策） |
+| `KeepAlive` | 合并进 `VoiceServer.tick()` |
+| `McChannelHandler` | 推迟到 P4/P5（MC 通道由各平台层实现，common 只提供编解码） |
+
+**新增的关键抽象**：
+- `PlayerView` — 服务端眼中的玩家（UUID/位置/观战/在线/维度）
+- `PlayerSource` — 在线玩家来源
+- 这两个接口让服务端逻辑**完全不依赖 Minecraft**，因此可以单测
+
+**发现并修正的设计缺陷**：
+- 原设计给每个会话一个随机 `sessionTag` 参与 IV 派生，但该值由服务端生成、
+  客户端无从得知 → 客户端根本无法加密。已去掉：GCM 只要求「同一密钥下 IV 不重复」，
+  而每会话密钥独立、序号单调递增，IV 天然唯一。
+- `Crypto` 复用 `ThreadLocal<Cipher>` 时，JDK 会拒绝「同一实例用相同 IV 加密两次」
+  （`Cannot reuse iv for GCM encryption`，防 IV 重用的保护）。
+  已加自动重建兜底，同时也暴露了"调用方必须保证序号唯一"这个约束。
+
+**模块结构调整**：
+- `common` 从「源码被各 loader 纳入编译」改为**独立编译**，只依赖 protocol + audio。
+  这样才能独立测试。需要 MC 的代码（GUI/事件/命令）后续放各 loader 模块。
+- 根 build.gradle 改用 `java-library` 插件，让 common 能用 `api` 把依赖透传给下游。
+- `audio` 的 LWJGL 从 `implementation` 改为 `compileOnly`：
+  MC 自带 LWJGL（1.20.1 是 3.3.1，1.21.1 是 3.3.3），打进 jar 会类冲突。
+  只用 Opus/OpenAL 的稳定 API，跨版本签名未变。
+
+**UDP 包格式**：
+```
+明文（仅认证）：[0x00][UdpCodec 编码的包]
+加密（其余）：  [0x01][seq:long][AES-GCM 密文]
+```
+
 ---
 
 ## P4 · 客户端音频管线
@@ -324,3 +362,4 @@ xiaozhi-voice/
 | 2026-12-08 | **P0 完成**：6 个目标编译通过。记录 GitHub 工作流必须放根目录、NeoForge 1.20.1 包名差异 |
 | 2026-12-08 | **P1 完成**：音频底层 41 个单测全过。不复用 speaker 包（CPU 空转），改 OpenAL 自研 3D |
 | 2026-12-08 | **P2 完成**：协议层 + 配置系统 80 个单测全过。ConfigStore 因可测性放 protocol 模块 |
+| 2026-12-08 | **P3 完成**：服务端 UDP + 距离衰减 63 个单测全过（含 11 个真实 UDP 端到端）。共 184 个测试 |

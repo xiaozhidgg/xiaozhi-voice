@@ -23,18 +23,8 @@ dependencies {
     modImplementation fabricApi.module('fabric-networking-api-v1', rootProject.versions.fabric_api)
     modImplementation fabricApi.module('fabric-lifecycle-events-v1', rootProject.versions.fabric_api)
 
-    // 音频底层与协议层：作为普通库打包进 jar
-    implementation project(':audio')
-    implementation project(':protocol')
-}
-
-sourceSets {
-    main {
-        java {
-            // 把 common 的源码纳入本模块编译
-            srcDirs += ['../common/src/main/java']
-        }
-    }
+    // 平台无关的业务逻辑（服务端转发、客户端管线），以及底层依赖
+    implementation project(':common')
 }
 
 processResources {

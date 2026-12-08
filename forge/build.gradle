@@ -40,16 +40,8 @@ minecraft {
 dependencies {
     minecraft "net.minecraftforge:forge:${rootProject.mcVersion}-${rootProject.versions.forge}"
 
-    implementation project(':audio')
-    implementation project(':protocol')
-}
-
-sourceSets {
-    main {
-        java {
-            srcDirs += ['../common/src/main/java']
-        }
-    }
+    // 平台无关的业务逻辑，以及底层依赖
+    implementation project(':common')
 }
 
 processResources {

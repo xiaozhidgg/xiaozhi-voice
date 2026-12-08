@@ -44,7 +44,8 @@ if (versions == null) {
 ext.toolchainVersion = (project.findProperty('toolchain') ?: versions.java) as Integer
 
 allprojects {
-    apply plugin: 'java'
+    // java-library 而非 java：common 模块需要用 api 把 protocol / audio 暴露给下游
+    apply plugin: 'java-library'
 
     group = 'com.xiaozhi.voice'
     version = "${mod_version}+${mcVersion}-${loaderType}"

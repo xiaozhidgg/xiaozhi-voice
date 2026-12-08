@@ -1,15 +1,25 @@
-// 服务端与客户端共用逻辑
-// 本模块不直接编译，源码由各加载器模块纳入（各 loader 的 MC 依赖不同）
-// 各 loader 模块用 sourceSets { main { java { srcDirs += '../common/src/main/java' } } }
+// 平台无关的业务逻辑：服务端语音转发、客户端音频管线状态机。
+//
+// 本模块**不依赖 Minecraft**，只依赖 protocol 与 audio。
+// 这样能独立编译、独立单测——服务端的距离计算、转发决策、认证逻辑
+// 都可以在没有 Minecraft 的环境里验证，这是保证核心逻辑正确的前提。
+//
+// 需要 Minecraft API 的代码（GUI、事件订阅、命令注册）放在各加载器模块，
+// 它们通过 PlayerView 等接口与本模块交互。
 
 dependencies {
+    api project(':protocol')
+    api project(':audio')
+
+    // MC 自带 slf4j，所以用 compileOnly；测试时用 simple 实现输出日志
     compileOnly 'org.slf4j:slf4j-api:2.0.9'
+    testImplementation 'org.slf4j:slf4j-api:2.0.9'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.9'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-sourceSets {
-    main {
-        java {
-            srcDirs = []
-        }
-    }
+test {
+    useJUnitPlatform()
 }

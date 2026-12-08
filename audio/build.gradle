@@ -4,34 +4,33 @@
 def lwjglVersion = '3.3.3'
 
 dependencies {
-    // LWJGL core（opus / openal 都依赖它）
-    implementation "org.lwjgl:lwjgl:${lwjglVersion}"
-    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-windows"
-    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
-    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-macos"
+    // ⚠️ LWJGL 用 compileOnly 而非 implementation。
+    //
+    // 原因：Minecraft 自己就带 LWJGL（1.20.1 是 3.3.1，1.21.1 是 3.3.3），
+    // 如果把它作为 implementation 打进 mod jar，会和游戏自带的版本冲突
+    // （重复类、native 库不匹配）。运行时由游戏提供。
+    //
+    // 版本差异说明：本项目只用到 Opus / OpenAL 的稳定 API
+    // （opus_encoder_create、alGenSources、alBufferData 等），
+    // 3.3.1 与 3.3.3 之间这些 API 签名未变，因此用 3.3.3 编译、
+    // 跑在 3.3.1 上也能工作。
+    compileOnly "org.lwjgl:lwjgl:${lwjglVersion}"
+    compileOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}"
+    compileOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}"
 
-    // Opus 编解码绑定
-    implementation "org.lwjgl:lwjgl-opus:${lwjglVersion}"
-    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-windows"
-    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-linux"
-    runtimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-macos"
-
-    // OpenAL：3D 空间音频
-    implementation "org.lwjgl:lwjgl-openal:${lwjglVersion}"
-    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-windows"
-    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-linux"
-    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-macos"
-
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-
-    // 测试也要能加载 native
+    // 测试需要真实依赖 + native 库（独立运行 audio 模块时除外）
+    testImplementation "org.lwjgl:lwjgl:${lwjglVersion}"
+    testImplementation "org.lwjgl:lwjgl-opus:${lwjglVersion}"
+    testImplementation "org.lwjgl:lwjgl-openal:${lwjglVersion}"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-windows"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-macos"
     testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-windows"
     testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-linux"
     testRuntimeOnly "org.lwjgl:lwjgl-opus:${lwjglVersion}:natives-macos"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 test {

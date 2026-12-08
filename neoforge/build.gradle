@@ -63,15 +63,13 @@ dependencies {
         minecraft "net.neoforged:forge:${rootProject.versions.neoforge}"
     }
 
-    implementation project(':audio')
-    implementation project(':protocol')
+    // 平台无关的业务逻辑，以及底层依赖
+    implementation project(':common')
 }
 
 sourceSets {
     main {
         java {
-            srcDirs += ['../common/src/main/java']
-
             // NeoForge 1.20.1 包名是 net.minecraftforge，1.20.2+ 才是 net.neoforged。
             // 两个入口类互斥，按版本只编译其中一个。
             if (rootProject.versions.moddevgradle) {
