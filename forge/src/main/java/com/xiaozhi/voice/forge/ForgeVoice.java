@@ -34,6 +34,26 @@ public class ForgeVoice {
             }
         });
 
+        ForgeNetworking.register();
+        ForgeServer.init();
+        ForgeServer.initClientIfNeeded();
+
         VoiceMod.log("已加载（Forge）");
+    }
+
+    // ── 客户端管理器持有（用 Object 避免服务端加载客户端类）────────
+
+    private static Object clientManagerHolder;
+
+    public static com.xiaozhi.voice.client.ClientManager clientManager() {
+        return clientManagerHolder instanceof com.xiaozhi.voice.client.ClientManager m ? m : null;
+    }
+
+    public static void initClientManager(java.util.UUID playerId) {
+        clientManagerHolder = ForgeClientBootstrap.createManager(playerId);
+    }
+
+    public static void clearClientManager() {
+        clientManagerHolder = null;
     }
 }
