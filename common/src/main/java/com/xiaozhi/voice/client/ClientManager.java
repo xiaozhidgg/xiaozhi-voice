@@ -140,6 +140,35 @@ public class ClientManager {
 
     // ── MC 通道包处理 ───────────────────────────────────────
 
+    /**
+     * 分发来自服务端的包。
+     *
+     * <p>各平台收到载荷后统一调这里，避免每个平台都写一遍 switch。
+     *
+     * @return 是否识别并处理了该包
+     */
+    public boolean accept(com.xiaozhi.voice.protocol.McPacket packet) {
+        if (packet instanceof WelcomePacket welcome) {
+            onWelcome(welcome);
+        } else if (packet instanceof SecretPacket secret) {
+            onSecret(secret);
+        } else if (packet instanceof ConfigPacket config) {
+            onConfig(config);
+        } else if (packet instanceof ErrorPacket error) {
+            onError(error);
+        } else if (packet instanceof PlayerStatePacket state) {
+            onPlayerState(state);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /** 向服务端发起语音握手。 */
+    public void sendHello() {
+        env.sendToServer(com.xiaozhi.voice.protocol.packet.HelloPacket.create("0.1.0"));
+    }
+
     /** 收到服务端握手回应。 */
     public void onWelcome(WelcomePacket welcome) {
         if (welcome.protocolVersion() != com.xiaozhi.voice.protocol.Protocol.VERSION) {
