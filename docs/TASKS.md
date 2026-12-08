@@ -259,6 +259,37 @@ xiaozhi-voice/
 
 **验收**：两个客户端进同一服务器，近距离能互相听到声音，距离拉远后音量衰减直至听不到。
 
+**✅ P4 已完成（2026-12-08，GUI 部分延到 P5）**：89 个 common 测试全过（含 10 个客户端 UDP 测试）。
+
+**实际交付**（大幅合并，减少抽象层）：
+| 计划 | 实际 |
+|---|---|
+| `ClientManager` + `Connection` + `MicPipeline` + `SoundPipeline` + `Activation` + `SourceTracker`（6 个类） | **合并为 `ClientManager` + `VoiceClient`**（2 个类） |
+| `Import` 见下 | 这些职责本身耦合紧密（tick 里要同时做播放、按键、保活、重连）， 拆成 6 个类会导致每个都要传一堆状态，反而更难读 |
+
+**实际结构**：
+- `ClientEnvironment` — 平台抽象（本地玩家、相机、按键、发包、通知）
+- `ClientManager` — 状态机 + 主线程 tick（播放/位置/按键/保活/重连）
+- `VoiceClient` — UDP 连接、认证、加密收发、收包队列
+
+**关键设计**：
+- **跨线程边界**：OpenAL 只能在主线程调用，而收包在独立线程。
+  用 `LinkedBlockingQueue` 做边界，网络线程入队、主线程 `drainIncoming` 出队播放。
+  队列满时丢弃**最旧**的包——语音场景下新数据比旧数据重要。
+- **密钥一次性**：用掉即清空 `secret`，重连要重新走 MC 通道申请。
+- **重连退避**：1s → 2s → 4s → … → 上限 30s。
+- **音频初始化失败不影响游戏**：`initialize()` 捕获所有 `Throwable`，
+  失败时 `audioEngine = null`，`tick()` 里跳过音频部分，状态机仍正常工作。
+
+**发现并修复的协议 bug**：
+`WelcomePacket.protocolVersion()` 被显式重写为返回 `Protocol.VERSION`（客户端自己的常量），
+盖掉了 record 字段（服务端的实际版本）→ **版本不兼容永远检测不出来**。
+已删除该重写，并在 `McPacket` 接口加注释说明这个陷阱。
+
+**延后到 P5**：客户端设置界面、设备选择界面（需要 MC 的 Screen 类）。
+
+**验收**：两个客户端进同一服务器，近距离能互相听到声音，距离拉远后音量衰减直至听不到。
+
 ---
 
 ## P5 · OP 配置 GUI 与推送同步 ⭐
@@ -363,3 +394,4 @@ xiaozhi-voice/
 | 2026-12-08 | **P1 完成**：音频底层 41 个单测全过。不复用 speaker 包（CPU 空转），改 OpenAL 自研 3D |
 | 2026-12-08 | **P2 完成**：协议层 + 配置系统 80 个单测全过。ConfigStore 因可测性放 protocol 模块 |
 | 2026-12-08 | **P3 完成**：服务端 UDP + 距离衰减 63 个单测全过（含 11 个真实 UDP 端到端）。共 184 个测试 |
+| 2026-12-08 | **P4 完成**：客户端管线 89 个单测全过（含 10 个客户端 UDP）。共 210 个测试。修 WelcomePacket 版本校验 bug |

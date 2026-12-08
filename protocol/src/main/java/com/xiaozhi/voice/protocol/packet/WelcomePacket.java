@@ -2,7 +2,6 @@ package com.xiaozhi.voice.protocol.packet;
 
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.protocol.PacketBuffer;
-import com.xiaozhi.voice.protocol.Protocol;
 
 /**
  * 服务端 → 客户端：握手回应。
@@ -25,10 +24,10 @@ public record WelcomePacket(
         return ID_WELCOME;
     }
 
-    @Override
-    public int protocolVersion() {
-        return Protocol.VERSION;
-    }
+    // 注意：不要重写 protocolVersion()。
+    // record 自动生成的 accessor 返回字段值（服务端实际版本），
+    // 正是客户端做版本校验需要的。曾误写为返回 Protocol.VERSION（客户端常量），
+    // 导致版本不兼容永远检测不出来。
 
     @Override
     public void encode(PacketBuffer buf) {

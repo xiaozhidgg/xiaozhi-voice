@@ -16,7 +16,15 @@ public interface McPacket {
     /** 序列化到缓冲。 */
     void encode(PacketBuffer buf);
 
-    /** 协议层版本，用于握手协商。 */
+    /**
+     * 该包所属的协议版本。
+     *
+     * <p>默认返回本端实现的 {@link Protocol#VERSION}，表示"我这个包是按哪个版本写的"。
+     *
+     * <p><b>例外</b>：{@code WelcomePacket} 等携带对端版本的包，
+     * 其 record 字段会自动生成同名 accessor 返回**对端**的版本。
+     * 那种情况下不要再手动重写，否则会把对端版本盖成自己的常量。
+     */
     int protocolVersion();
 
     // ── 包 ID 常量（集中管理，避免拼写错误） ──────────────

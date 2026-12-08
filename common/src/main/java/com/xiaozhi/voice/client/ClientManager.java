@@ -1,0 +1,512 @@
+package com.xiaozhi.voice.client;
+
+import com.xiaozhi.voice.audio.api.OpusDecoder;
+import com.xiaozhi.voice.audio.mic.MicRecorder;
+import com.xiaozhi.voice.audio.mic.Microphone;
+import com.xiaozhi.voice.audio.opus.LwjglOpusDecoder;
+import com.xiaozhi.voice.audio.spatial.Attenuation;
+import com.xiaozhi.voice.audio.spatial.SpatialAudioEngine;
+import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
+import com.xiaozhi.voice.protocol.data.PlayerVoiceState;
+import com.xiaozhi.voice.protocol.packet.ConfigPacket;
+import com.xiaozhi.voice.protocol.packet.ErrorPacket;
+import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
+import com.xiaozhi.voice.protocol.packet.SecretPacket;
+import com.xiaozhi.voice.protocol.packet.WelcomePacket;
+import com.xiaozhi.voice.protocol.packet.udp.UdpSoundPacket;
+import com.xiaozhi.voice.server.PlayerView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 客户端语音管理器。
+ *
+ * <p>状态机：
+ * <pre>
+ *   DISCONNECTED ──收到 Welcome+Secret──▶ CONNECTING ──认证成功──▶ CONNECTED
+ *        ▲                                     │                      │
+ *        │                                     ▼                      │
+ *        └───────── 重连/退服 ──────── FAILED ◀──认证失败──────────────┘
+ * </pre>
+ *
+ * <p>线程模型：{@link #tick()} 必须在客户端主线程调用（OpenAL 约束），
+ * 内部负责：收包播放、位置同步、保活、按键状态检测、重连退避。
+ */
+public class ClientManager {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ClientManager.class);
+
+    /** 重连退避：起始 1 秒，每次翻倍，上限 30 秒。 */
+    private static final long RECONNECT_BASE_MS = 1_000L;
+    private static final long RECONNECT_MAX_MS = 30_000L;
+    /** 超过该时间未收到服务端任何包，判定连接失效。 */
+    private static final long CONNECTION_TIMEOUT_MS = 10_000L;
+    /** 音频包与语音状态上报的节流（毫秒）。 */
+    private static final long STATE_REPORT_INTERVAL_MS = 500L;
+
+    public enum State {
+        DISCONNECTED,
+        CONNECTING,
+        CONNECTED,
+        FAILED
+    }
+
+    private final ClientEnvironment env;
+    private final UUID playerId;
+
+    private volatile State state = State.DISCONNECTED;
+    private VoiceClient voiceClient;
+
+    // 服务端下发的配置
+    private volatile ConfigSnapshot config;
+    private volatile byte[] secret;
+    private volatile InetSocketAddress voiceAddress;
+
+    // 音频资源
+    private SpatialAudioEngine audioEngine;
+    private OpusDecoder decoder;
+    private Microphone microphone;
+    private MicRecorder recorder;
+
+    // 说话状态
+    private volatile boolean talking;
+    private volatile boolean whispering;
+    /** 自己对别人的静音列表（本地静音，服务端不知道）。 */
+    private final Map<UUID, Boolean> localMuted = new ConcurrentHashMap<>();
+
+    // 定时
+    private long lastKeepAlive;
+    private long lastStateReport;
+    private long nextReconnectAt;
+    private long reconnectDelay = RECONNECT_BASE_MS;
+
+    public ClientManager(ClientEnvironment env, UUID playerId) {
+        this.env = env;
+        this.playerId = playerId;
+    }
+
+    // ── 生命周期 ────────────────────────────────────────────
+
+    /**
+     * 玩家进服时调用（收到 Welcome 包之前）。
+     *
+     * <p>初始化音频资源。若音频设备不可用，语音功能自动禁用但不影响游戏。
+     */
+    public void initialize() {
+        try {
+            audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
+            decoder = new LwjglOpusDecoder();
+            microphone = new Microphone(null);  // null = 默认设备
+            recorder = new MicRecorder(microphone, this::onMicPacket);
+            LOG.info("客户端音频资源已初始化");
+        } catch (Throwable t) {
+            LOG.error("音频初始化失败，语音功能将不可用", t);
+            env.notifyError("语音功能初始化失败：" + t.getMessage());
+            shutdownAudio();
+        }
+    }
+
+    /** 玩家退服时调用。 */
+    public void shutdown() {
+        disconnectVoice();
+        shutdownAudio();
+        state = State.DISCONNECTED;
+    }
+
+    private void shutdownAudio() {
+        if (recorder != null) {
+            recorder.close();
+            recorder = null;
+        }
+        if (microphone != null) {
+            microphone.close();
+            microphone = null;
+        }
+        if (decoder != null) {
+            decoder.close();
+            decoder = null;
+        }
+        if (audioEngine != null) {
+            audioEngine.close();
+            audioEngine = null;
+        }
+    }
+
+    // ── MC 通道包处理 ───────────────────────────────────────
+
+    /** 收到服务端握手回应。 */
+    public void onWelcome(WelcomePacket welcome) {
+        if (welcome.protocolVersion() != com.xiaozhi.voice.protocol.Protocol.VERSION) {
+            env.notifyError("语音协议版本不兼容（服务端 " + welcome.protocolVersion()
+                    + "，客户端 " + com.xiaozhi.voice.protocol.Protocol.VERSION + "）");
+            state = State.FAILED;
+            return;
+        }
+
+        // 决定语音服务器地址
+        PlayerView local = env.localPlayer();
+        if (local == null) {
+            return;
+        }
+        String host = welcome.voiceHost();
+        if (host.isEmpty()) {
+            // 未指定则用 MC 连接的主机
+            InetSocketAddress mcAddr = env.mcServerAddress();
+            if (mcAddr == null) {
+                env.notifyError("无法确定语音服务器地址");
+                return;
+            }
+            host = mcAddr.getHostString();
+        }
+        voiceAddress = new InetSocketAddress(host, welcome.voicePort());
+        LOG.info("语音服务器地址: {}", voiceAddress);
+
+        // 密钥通常紧跟其后到达，若已到达则直接连
+        tryConnect();
+    }
+
+    /** 收到 UDP 认证密钥。 */
+    public void onSecret(SecretPacket packet) {
+        this.secret = packet.secret();
+        tryConnect();
+    }
+
+    /** 收到配置快照或配置更新。 */
+    public void onConfig(ConfigPacket packet) {
+        ConfigSnapshot newConfig = packet.snapshot();
+        ConfigSnapshot old = this.config;
+        this.config = newConfig;
+
+        if (old == null) {
+            LOG.info("已接收服务端配置");
+            return;
+        }
+
+        // 端口或地址变了 → 需要重连
+        boolean endpointChanged = newConfig.voicePort() != old.voicePort()
+                || !newConfig.voiceHost().equals(old.voiceHost());
+        if (endpointChanged) {
+            env.notifyPlayer("语音服务器地址已变更，正在重连...");
+            updateEndpoints(newConfig);
+            disconnectVoice();
+            scheduleReconnect(0);
+            return;
+        }
+
+        // 编解码参数变了 → 重建解码器
+        if (!newConfig.codec().equals(old.codec())) {
+            LOG.info("编码模式变更: {} → {}", old.codec(), newConfig.codec());
+            rebuildDecoder();
+        }
+
+    }
+
+    /** 收到服务端错误。 */
+    public void onError(ErrorPacket packet) {
+        env.notifyError("语音服务错误：" + packet.message());
+        if (packet.code() == ErrorPacket.ErrorCode.VERSION_MISMATCH
+                || packet.code() == ErrorPacket.ErrorCode.AUTH_FAILED) {
+            state = State.FAILED;
+            disconnectVoice();
+        }
+    }
+
+    /** 收到其他玩家的语音状态。 */
+    public void onPlayerState(PlayerStatePacket packet) {
+        // 目前只用于 UI 显示（谁在说话/静音），不参与音频决策
+        // 服务端已经在转发时按状态过滤了
+    }
+
+    private void updateEndpoints(ConfigSnapshot cfg) {
+        String host = cfg.voiceHost();
+        if (host.isEmpty()) {
+            InetSocketAddress mc = env.mcServerAddress();
+            if (mc != null) {
+                host = mc.getHostString();
+            }
+        }
+        voiceAddress = new InetSocketAddress(host, cfg.voicePort());
+    }
+
+    private void rebuildDecoder() {
+        if (decoder != null) {
+            decoder.close();
+        }
+        try {
+            decoder = new LwjglOpusDecoder();
+        } catch (Throwable t) {
+            LOG.error("重建解码器失败", t);
+            decoder = null;
+        }
+    }
+
+    // ── 连接管理 ────────────────────────────────────────────
+
+    private void tryConnect() {
+        if (voiceAddress == null || secret == null) {
+            return;  // 还缺信息，等另一半到齐
+        }
+        if (state == State.CONNECTED || state == State.CONNECTING) {
+            return;
+        }
+
+        state = State.CONNECTING;
+        voiceClient = new VoiceClient(playerId);
+        try {
+            voiceClient.connect(voiceAddress, secret);
+            // 密钥一次性，用掉就清空，重连要重新申请
+            secret = null;
+        } catch (IOException e) {
+            LOG.error("连接语音服务失败", e);
+            state = State.FAILED;
+            scheduleReconnect(RECONNECT_BASE_MS);
+        }
+    }
+
+    private void disconnectVoice() {
+        if (recorder != null && recorder.isRecording()) {
+            recorder.stop();
+            talking = false;
+        }
+        if (voiceClient != null) {
+            voiceClient.disconnect();
+            voiceClient = null;
+        }
+        if (state == State.CONNECTED || state == State.CONNECTING) {
+            state = State.DISCONNECTED;
+        }
+    }
+
+    private void scheduleReconnect(long delay) {
+        reconnectDelay = Math.max(RECONNECT_BASE_MS, Math.min(reconnectDelay, RECONNECT_MAX_MS));
+        nextReconnectAt = System.currentTimeMillis() + delay;
+    }
+
+    // ── 主线程 tick ─────────────────────────────────────────
+
+    /**
+     * 每 tick 调用（建议 20 TPS，即每 50ms）。
+     *
+     * <p>这个方法是客户端语音的驱动核心：播放音频、同步位置、检测按键、
+     * 发送保活、处理重连。
+     */
+    public void tick() {
+        if (env.localPlayer() == null) {
+            // 不在世界里，停止一切
+            if (state != State.DISCONNECTED) {
+                disconnectVoice();
+            }
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+
+        // 状态推进
+        syncState(now);
+
+        if (state != State.CONNECTED) {
+            maybeReconnect(now);
+            return;
+        }
+
+        // 播放音频（必须在主线程）
+        playIncoming();
+
+        // 更新监听者位置
+        updateListener();
+
+        // 清理空闲声源
+        if (audioEngine != null) {
+            audioEngine.tick();
+        }
+
+        // 发送保活
+        if (now - lastKeepAlive >= keepAliveInterval()) {
+            lastKeepAlive = now;
+            voiceClient.sendKeepAlive();
+        }
+
+        // 处理按键说话
+        updateTalking();
+
+        // 同步音频源位置
+        syncSourcePositions();
+    }
+
+    private void syncState(long now) {
+        if (voiceClient == null) {
+            return;
+        }
+        VoiceClient.State vs = voiceClient.state();
+        if (vs == VoiceClient.State.CONNECTED) {
+            if (state != State.CONNECTED) {
+                state = State.CONNECTED;
+                env.notifyPlayer("语音已连接");
+            }
+        } else if (vs == VoiceClient.State.FAILED) {
+            state = State.FAILED;
+            String reason = voiceClient.failureReason();
+            env.notifyError("语音连接失败：" + reason);
+            disconnectVoice();
+            scheduleReconnect(reconnectDelay);
+            reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+        } else if (vs == VoiceClient.State.DISCONNECTED && state == State.CONNECTED) {
+            state = State.DISCONNECTED;
+            env.notifyPlayer("语音连接已断开");
+            scheduleReconnect(RECONNECT_BASE_MS);
+        }
+
+        // 超时检测
+        if (state == State.CONNECTED
+                && voiceClient.millisSinceLastReceive() > CONNECTION_TIMEOUT_MS) {
+            env.notifyError("语音连接超时");
+            disconnectVoice();
+            state = State.FAILED;
+            scheduleReconnect(reconnectDelay);
+        }
+    }
+
+    private void maybeReconnect(long now) {
+        if (state == State.CONNECTED || now < nextReconnectAt) {
+            return;
+        }
+        // 需要重新申请密钥：清空 secret，让平台层重新走 MC 通道申请
+        secret = null;
+        state = State.DISCONNECTED;
+        env.sendToServer(com.xiaozhi.voice.protocol.packet.HelloPacket.create(clientVersion()));
+    }
+
+    private void playIncoming() {
+        if (voiceClient == null || decoder == null || audioEngine == null) {
+            return;
+        }
+        voiceClient.drainIncoming(this::playSound);
+    }
+
+    private void playSound(UdpSoundPacket sound) {
+        if (audioEngine == null || decoder == null) {
+            return;
+        }
+        // 本地静音
+        if (Boolean.TRUE.equals(localMuted.get(sound.speakerId()))) {
+            return;
+        }
+        PlayerView speaker = env.playerById(sound.speakerId());
+        if (speaker == null || speaker.position() == null) {
+            return;  // 说话者不在视野内
+        }
+        byte[] pcm = decoder.decode(sound.opusData());
+        audioEngine.play(sound.speakerId(), speaker.position(), pcm, sound.maxDistance());
+    }
+
+    private void updateListener() {
+        if (audioEngine == null) {
+            return;
+        }
+        audioEngine.updateListener(
+                env.cameraPosition(), env.cameraForward(), env.cameraUp());
+    }
+
+    /**
+     * 清理已离开玩家的声源。
+     *
+     * <p>声源位置在每次收音频包时更新，玩家的移动由后续包刷新。
+     * 玩家离开视野后的清理依赖 {@link SpatialAudioEngine} 内部的空闲超时机制。
+     */
+    private void syncSourcePositions() {
+        // 当前不需要额外动作：playSound 时已更新位置，
+        // 空闲声源由 audioEngine.tick() 回收。
+    }
+
+    private void updateTalking() {
+        if (recorder == null || voiceClient == null) {
+            return;
+        }
+        boolean pushToTalk = env.isPushToTalkDown();
+        boolean shouldTalk = pushToTalk;
+        boolean newWhisper = env.isWhisperDown();
+
+        if (newWhisper != whispering) {
+            whispering = newWhisper;
+            reportState();
+        }
+
+        if (shouldTalk && !talking) {
+            talking = true;
+            recorder.start();
+            reportState();
+        } else if (!shouldTalk && talking) {
+            talking = false;
+            recorder.stop();
+            reportState();
+        }
+    }
+
+    /** 麦克风编码完成后发送。 */
+    private void onMicPacket(byte[] opus) {
+        if (voiceClient == null || !voiceClient.isConnected()) {
+            return;
+        }
+        voiceClient.sendMic(opus, whispering, false);
+    }
+
+    private long keepAliveInterval() {
+        ConfigSnapshot cfg = config;
+        return cfg == null ? 1000L : Math.max(200L, cfg.keepAlive());
+    }
+
+    // ── 对外操作 ────────────────────────────────────────────
+
+    /** 手动切换自己的静音（本地表现，仍会发送音频）。 */
+    public void setLocalMuted(UUID speakerId, boolean muted) {
+        if (muted) {
+            localMuted.put(speakerId, true);
+            if (audioEngine != null) {
+                audioEngine.remove(speakerId);
+            }
+        } else {
+            localMuted.remove(speakerId);
+        }
+    }
+
+    public boolean isLocalMuted(UUID speakerId) {
+        return Boolean.TRUE.equals(localMuted.get(speakerId));
+    }
+
+    /** 上报自身语音状态到服务端。 */
+    private void reportState() {
+        long now = System.currentTimeMillis();
+        if (now - lastStateReport < STATE_REPORT_INTERVAL_MS) {
+            return;
+        }
+        lastStateReport = now;
+        env.sendToServer(new PlayerStatePacket(playerId,
+                new PlayerVoiceState(false, false, whispering, null)));
+    }
+
+    public State state() {
+        return state;
+    }
+
+    public boolean isTalking() {
+        return talking;
+    }
+
+    public boolean isWhispering() {
+        return whispering;
+    }
+
+    public ConfigSnapshot config() {
+        return config;
+    }
+
+    private static String clientVersion() {
+        return "0.1.0";
+    }
+}
