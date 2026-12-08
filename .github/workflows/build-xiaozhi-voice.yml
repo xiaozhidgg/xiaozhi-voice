@@ -1,0 +1,130 @@
+name: Build xiaozhi-voice
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 工具链冲突：
+          #   Fabric Loom 1.19.x 要求 Gradle ≥9.8，且守护进程必须跑 JVM 25
+          #   ForgeGradle 不支持 Gradle 9（"Gradle 9.0 and newer are not supported yet"）
+          # 所以 Fabric / NeoForge(1.21.1) 用 Gradle 9.8 + JVM 25，
+          # Forge 与 NeoForge(1.20.1) 用 Gradle 8.10.2 + JVM 17/21。
+          # 编译目标仍按 MC 版本用 17 / 21 的 toolchain（由 -Ptoolchain 指定）。
+          - mc: '1.21.1'
+            loader: fabric
+            gradle: '9.8.0'
+            runtime: '25'
+            toolchain: '21'
+            skip: 'forge,neoforge'
+          - mc: '1.21.1'
+            loader: neoforge
+            gradle: '9.8.0'
+            runtime: '25'
+            toolchain: '21'
+            skip: 'fabric,forge'
+          - mc: '1.21.1'
+            loader: forge
+            gradle: '8.10.2'
+            runtime: '21'
+            toolchain: '21'
+            skip: 'fabric,neoforge'
+          - mc: '1.20.1'
+            loader: fabric
+            gradle: '9.8.0'
+            runtime: '25'
+            toolchain: '17'
+            skip: 'forge,neoforge'
+          - mc: '1.20.1'
+            loader: neoforge
+            gradle: '8.10.2'
+            runtime: '17'
+            toolchain: '17'
+            skip: 'fabric,forge'
+          - mc: '1.20.1'
+            loader: forge
+            gradle: '8.10.2'
+            runtime: '17'
+            toolchain: '17'
+            skip: 'fabric,neoforge'
+
+    runs-on: ubuntu-latest
+    name: ${{ matrix.loader }} ${{ matrix.mc }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.runtime }} (Gradle runtime)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.runtime }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+
+      - name: Build
+        # 直接用 setup-gradle 装好的 gradle 命令，仓库里不带 wrapper jar
+        run: |
+          gradle :${{ matrix.loader }}:build \
+            -Pmc=${{ matrix.mc }} \
+            -Ploader=${{ matrix.loader }} \
+            -Ptoolchain=${{ matrix.toolchain }} \
+            -Pskip=${{ matrix.skip }} \
+            --no-daemon --stacktrace
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaozhi-voice-${{ matrix.loader }}-${{ matrix.mc }}
+          path: ${{ matrix.loader }}/build/libs/*.jar
+          if-no-files-found: error
+
+  # 纯 Java 模块的单元测试：不依赖 Minecraft，跑得快
+  test:
+    runs-on: ubuntu-latest
+    name: unit tests (audio + protocol + common)
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.0'
+
+      - name: Run unit tests
+        # common 含端到端测试，会真实绑定 UDP 端口
+        run: |
+          gradle :audio:test :protocol:test :common:test \
+            -Pskip=fabric,forge,neoforge \
+            --no-daemon --stacktrace
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            audio/build/reports/tests/test/
+            audio/build/test-results/test/
+            protocol/build/reports/tests/test/
+            protocol/build/test-results/test/
+            common/build/reports/tests/test/
+            common/build/test-results/test/
+          if-no-files-found: warn
