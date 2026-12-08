@@ -124,6 +124,21 @@ xiaozhi-voice/
 | P1-9 | 监听者同步 | `audio/spatial/Listener.java` | 跟随本地玩家相机 |
 | P1-10 | 单元测试 | `audio/src/test/` | 编解码往返、设备枚举（无设备时跳过） |
 
+**✅ P1 已完成（2026-12-08）**：41 个单测全过，6 平台编译通过。
+
+**实际交付**（与原计划的差异）：
+- 类名调整：`IOpusEncoder` → `OpusEncoder`、`MicroData` → `Microphone`、
+  `PcmOpusEncoder` → `LwjglOpusEncoder`（去掉 `Pcm` 前缀，因为编码后不是 PCM）
+- **`speaker` 包未复用**：原实现基于 `javax.sound` 只能平面播放，
+  且 `SpeakerBufferPusher` 在设备不可用时会 while 空转吃满 CPU。改用 OpenAL 自研。
+- `SourceManager` / `Listener` 合并进 `SpatialAudioEngine`，减少一层抽象
+
+**修复的原实现 bug**（4 个）：
+1. `SpeakerBufferPusher` 设备不可用时 while 无 sleep，CPU 100%
+2. `MicroData.read` 无设备时返回未初始化数组，发出噪声
+3. Opus 编解码未检查返回值，负值导致越界
+4. `changeVolume` 乘法溢出回绕（响的变静、静的变响）
+
 **验收**：
 - 48kHz 立体声 20ms 帧（3840 字节 PCM）编解码往返一致
 - 3D 定位：声源在左侧时左声道音量 > 右声道
@@ -148,6 +163,28 @@ xiaozhi-voice/
 | P2-9 | 热重载验证 | 测试：改配置后服务端读取到新值 | P2-7 |
 
 **验收**：协议编解码往返一致；改配置文件后服务端运行时读取到新值（不重启）。
+
+**✅ P2 已完成（2026-12-08）**：80 个单测全过。
+
+**实际交付**：
+- `PacketBuffer` — VarInt / String / UUID 编解码，与 MC 的 `FriendlyByteBuf` 语义一致
+- `McCodec` / `UdpCodec` — 两个通道的包分发
+- MC 包 7 个：Hello / Welcome / Config / Secret / PlayerState / Group / Error
+- UDP 包 5 个：Auth / AuthAck / Mic / Sound / KeepAlive
+- `ConfigKey` — 14 项配置的元数据（类型、范围、生效方式、中文名、说明）
+- `ConfigStore` — 热重载核心；值存 `ConcurrentHashMap`，读取方每次都现读不缓存
+- `Toml` — 极简 TOML 读写（只支持扁平 key = value，容错跳过非法行）
+
+**与原计划的差异**：
+- `ConfigStore` 放在 **protocol 模块**而非 common：common 的源码被各 loader
+  纳入编译无法独立测试，而 ConfigStore 无 MC 依赖，放 protocol 才能单测
+- `ConfigChangeEvent` 改为 `ConfigStore.ChangeListener` 函数式接口，少一个类
+- 麦克风/扬声器音量**移出** ConfigSnapshot：那是客户端本地设置，服务端不该管
+
+**关键设计决定**：
+- 枚举用**字符串**而非序号序列化，服务端加取值时老客户端只是不认识、不会错位
+- `broadcast_range` 允许负数（-1 = 跟随最大距离），校验范围设为 [-1, 512]
+- TOML 解析**容错优先**：非法行跳过而非报错，避免手改配置写错一个字符服务端起不来
 
 ---
 
@@ -285,3 +322,5 @@ xiaozhi-voice/
 | 2026-12-08 | 初版，基于 vcconfig（SVC addon）的实测经验编写 |
 | 2026-12-08 | 五项待确认事项全部确定：名称/许可证/仓库/6 目标/Bedrock 延后；新增 P9 阶段 |
 | 2026-12-08 | **P0 完成**：6 个目标编译通过。记录 GitHub 工作流必须放根目录、NeoForge 1.20.1 包名差异 |
+| 2026-12-08 | **P1 完成**：音频底层 41 个单测全过。不复用 speaker 包（CPU 空转），改 OpenAL 自研 3D |
+| 2026-12-08 | **P2 完成**：协议层 + 配置系统 80 个单测全过。ConfigStore 因可测性放 protocol 模块 |
