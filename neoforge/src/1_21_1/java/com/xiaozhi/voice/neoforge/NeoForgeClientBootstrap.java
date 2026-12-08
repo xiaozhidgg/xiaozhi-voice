@@ -67,12 +67,13 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
     /**
      * 注册 HUD。
      *
-     * <p>NeoForge 1.21 与 Forge 一致：没有 {@code RenderGuiEvent}，
-     * 用 {@code AddGuiOverlayLayersEvent} 往层栈加一层。
+     * <p>NeoForge 1.21 用 {@code RegisterGuiLayersEvent} 往 Mojang 的分层渲染里
+     * 加一层（Forge 那边对应的是 {@code AddGuiOverlayLayersEvent}，
+     * 两者同源但事件名不同）。
      */
     static void registerHud(net.neoforged.bus.api.IEventBus modBus) {
-        modBus.addListener((net.neoforged.neoforge.client.event.AddGuiOverlayLayersEvent e) ->
-                e.getLayeredDraw().add(
+        modBus.addListener((net.neoforged.neoforge.client.event.RegisterGuiLayersEvent e) ->
+                e.registerAboveAll(
                         net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
                                 "xiaozhi-voice", "hud"),
                         (gui, deltaTracker) -> drawHud(gui)));
