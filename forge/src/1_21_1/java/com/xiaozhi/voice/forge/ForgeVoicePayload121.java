@@ -1,7 +1,6 @@
 package com.xiaozhi.voice.forge;
 
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.codec.StreamCodec;
 
 /**
  * Forge 1.21.1 的语音载荷。
@@ -10,9 +9,8 @@ import net.minecraft.network.codec.StreamCodec;
  * {@code ChannelBuilder} 构建，且 handler 的上下文类型从
  * {@code NetworkEvent.Context} 换成了 {@code CustomPayloadEvent.Context}。
  *
- * <p>这里同时提供手写 encoder/decoder 和 {@link StreamCodec}：
- * 前者给 {@code messageBuilder} 用，后者给新版
- * {@code .play().serverbound().add(type, codec, handler)} 链式 API 用。
+ * <p>只提供手写 encoder/decoder——{@code messageBuilder} 链式 API
+ * 直接接收这两个函数引用，不需要再包一层 {@code StreamCodec}。
  */
 public class ForgeVoicePayload121 {
 
@@ -42,8 +40,4 @@ public class ForgeVoicePayload121 {
         buf.readBytes(data);
         return new ForgeVoicePayload121(data);
     }
-
-    /** 新版链式 API 用的编解码器。 */
-    public static final StreamCodec<FriendlyByteBuf, ForgeVoicePayload121> STREAM_CODEC =
-            StreamCodec.of(ForgeVoicePayload121::encode, ForgeVoicePayload121::decode);
 }
