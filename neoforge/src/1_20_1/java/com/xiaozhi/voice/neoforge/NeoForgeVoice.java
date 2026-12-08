@@ -1,23 +1,11 @@
 package com.xiaozhi.voice.neoforge;
 
 import com.xiaozhi.voice.VoiceMod;
-import net.minecraftforge.fml.common.Mod;
+import net.neoforged.fml.common.Mod;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * NeoForge 1.20.1 主类。
- *
- * <p><b>状态：语音功能尚未接入 1.20.1。</b>
- *
- * <p>原因：NeoForge 1.20.1 是从 Forge 分叉的早期版本，网络 API 还是旧的
- * {@code SimpleChannel}（包名也是 {@code net.minecraftforge}，1.20.2 之后
- * 才改成 {@code net.neoforged} 并引入 {@code RegisterPayloadHandlersEvent}）。
- *
- * <p>服务端核心（UDP 语音、距离衰减、群组、配置热重载、命令）都在
- * {@code common} / {@code common-mc} 里，已完成并测试。缺的只是这层
- * 网络搬运代码，补齐后业务逻辑无需改动。
- */
+/** NeoForge 入口。 */
 @Mod(VoiceMod.MOD_ID)
 public class NeoForgeVoice {
 
@@ -46,7 +34,26 @@ public class NeoForgeVoice {
             }
         });
 
-        LOG.warn("xiaozhi-voice：1.20.1 的 MC 网络适配尚未完成，语音功能不可用。"
-                + "核心逻辑已就绪，见 common-mc 模块。");
+        NeoNetworking.register();
+        NeoForgeServer.init();
+        NeoForgeServer.initClientIfNeeded();
+
+        VoiceMod.log("已加载（NeoForge）");
+    }
+
+    // ── 客户端管理器持有（用 Object 避免服务端加载客户端类）────────
+
+    private static Object clientManagerHolder;
+
+    public static com.xiaozhi.voice.client.ClientManager clientManager() {
+        return clientManagerHolder instanceof com.xiaozhi.voice.client.ClientManager m ? m : null;
+    }
+
+    public static void initClientManager(java.util.UUID playerId) {
+        clientManagerHolder = NeoNeoForgeClientBootstrap.createManager(playerId);
+    }
+
+    public static void clearClientManager() {
+        clientManagerHolder = null;
     }
 }
