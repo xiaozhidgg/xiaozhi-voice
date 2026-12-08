@@ -23,4 +23,5 @@ public interface UdpPacket {
     int ID_KEEP_ALIVE = 3;
     int ID_MIC = 10;
     int ID_SOUND = 11;
+    int ID_LOOPBACK = 12;
 }

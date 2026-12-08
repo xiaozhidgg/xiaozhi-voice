@@ -4,8 +4,12 @@ import com.xiaozhi.voice.audio.spatial.Vec3;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.protocol.Protocol;
 import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
+import com.xiaozhi.voice.protocol.data.VoiceGroup;
+import com.xiaozhi.voice.protocol.packet.AdminConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ErrorPacket;
+import com.xiaozhi.voice.protocol.packet.GroupAction;
+import com.xiaozhi.voice.protocol.packet.GroupPacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
 import com.xiaozhi.voice.server.PlayerView;
@@ -53,6 +57,24 @@ class ClientManagerTest {
     }
 
     @Test
+    void adminConfigRequestsRequireTheServerCapability() {
+        manager.onConfig(new ConfigPacket(snapshot(24454, 48.0)));
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION, 24454, "", false));
+        assertEquals(0, manager.requestAdminConfig(AdminConfigPacket.Action.READ, "", ""));
+        assertTrue(env.sent.isEmpty());
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION, 24454, "", false, true));
+        int id = manager.requestAdminConfig(AdminConfigPacket.Action.READ, "", "");
+        assertTrue(id > 0);
+        assertEquals(new AdminConfigPacket.Request(id, AdminConfigPacket.Action.READ, "", ""), env.sent.get(0));
+        var reply = new AdminConfigPacket.Response(id, Map.of("port", "24454"), "");
+        assertTrue(manager.accept(reply));
+        assertEquals(reply, manager.latestAdminConfig());
+        manager.shutdown();
+        assertFalse(manager.supportsAdminConfig());
+        assertNull(manager.latestAdminConfig());
+    }
+
+    @Test
     void noConfigBeforeHandshake() {
         assertNull(manager.config());
     }
@@ -88,6 +110,48 @@ class ClientManagerTest {
         // 只有密钥没有地址，不应该连
         manager.onSecret(new SecretPacket(new byte[16]));
         assertEquals(ClientManager.State.DISCONNECTED, manager.state());
+    }
+
+    @Test
+    void missingMcWelcomeDoesNotSendHelloEveryTick() {
+        long[] now = {100_000L};
+        manager = new ClientManager(env, env.localId, () -> now[0]);
+        manager.sendHello();
+        for (int i = 0; i < 10; i++) {
+            now[0] += 50;
+            manager.tick();
+        }
+        assertEquals(1, env.sent.size());
+        now[0] += 5_000;
+        manager.tick();
+        assertEquals(2, env.sent.size());
+    }
+
+    @Test
+    void unansweredUdpAuthWaitsThenBacksOffBeforeRequestingNewSecret() throws Exception {
+        long[] now = {100_000L};
+        manager = new ClientManager(env, env.localId, () -> now[0]);
+        try (var sink = new java.net.DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
+            manager.sendHello();
+            manager.onWelcome(new WelcomePacket(Protocol.VERSION, sink.getLocalPort(), "127.0.0.1", false));
+            manager.onSecret(new SecretPacket(new byte[16]));
+            now[0] += 4_900;
+            manager.tick();
+            assertEquals(ClientManager.State.CONNECTING, manager.state());
+            assertEquals(1, env.sent.size());
+            now[0] += 100;
+            manager.tick();
+            assertEquals(ClientManager.State.FAILED, manager.state());
+            assertEquals(1, env.sent.size());
+            now[0] += 999;
+            manager.tick();
+            assertEquals(1, env.sent.size());
+            now[0] += 1;
+            manager.tick();
+            assertEquals(2, env.sent.size());
+        } finally {
+            manager.shutdown();
+        }
     }
 
     // ── 配置 ────────────────────────────────────────────────
@@ -168,6 +232,32 @@ class ClientManagerTest {
         manager.shutdown();
 
         assertEquals(ClientManager.State.DISCONNECTED, manager.state());
+    }
+
+    @Test
+    void groupsUseMinecraftHandshakeNotUdpAndKeepIndependentFeedback() {
+        assertFalse(manager.sendGroupRequest(GroupPacket.list()));
+        assertTrue(env.sent.isEmpty());
+        manager.onConfig(new ConfigPacket(snapshot(24454, 48.0)));
+        assertTrue(manager.sendGroupRequest(GroupPacket.list()));
+        assertEquals(List.of(GroupPacket.list()), env.sent);
+
+        var group = new VoiceGroup("ABC234", "小队", env.localId, true, List.of(env.localId), true);
+        manager.accept(GroupPacket.update(group));
+        manager.accept(GroupPacket.listResponse(List.of(group)));
+        manager.accept(GroupPacket.error(GroupAction.KICK, "权限不足"));
+        assertEquals(group, manager.currentGroup());
+        assertEquals(List.of(group), manager.latestGroupList().groups());
+        assertTrue(manager.latestGroupUpdate().isError());
+
+        UUID remaining = UUID.randomUUID();
+        manager.accept(GroupPacket.update(new VoiceGroup(group.id(), group.name(), remaining,
+                true, List.of(remaining), true)));
+        assertNull(manager.currentGroup());
+        manager.shutdown();
+        assertFalse(manager.groupMenuReady());
+        assertNull(manager.latestGroupList());
+        assertNull(manager.latestGroupUpdate());
     }
 
     // ── 本地静音 ────────────────────────────────────────────

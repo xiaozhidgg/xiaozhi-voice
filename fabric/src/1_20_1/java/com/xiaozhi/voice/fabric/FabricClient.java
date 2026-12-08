@@ -1,5 +1,6 @@
 package com.xiaozhi.voice.fabric;
 
+import com.xiaozhi.voice.mc.client.VoiceGroupScreen;
 import com.xiaozhi.voice.audio.spatial.Vec3;
 import com.xiaozhi.voice.client.ClientEnvironment;
 import com.xiaozhi.voice.client.ClientManager;
@@ -7,12 +8,7 @@ import com.xiaozhi.voice.mc.McPlayerSource;
 import com.xiaozhi.voice.protocol.McCodec;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.protocol.ProtocolException;
-import com.xiaozhi.voice.protocol.packet.ConfigPacket;
-import com.xiaozhi.voice.protocol.packet.ErrorPacket;
 import com.xiaozhi.voice.protocol.packet.HelloPacket;
-import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
-import com.xiaozhi.voice.protocol.packet.SecretPacket;
-import com.xiaozhi.voice.protocol.packet.WelcomePacket;
 import com.xiaozhi.voice.server.PlayerView;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -51,6 +47,7 @@ public final class FabricClient implements ClientEnvironment {
      */
     private static KeyMapping keyPushToTalk;
     private static KeyMapping keyWhisper;
+    private static KeyMapping keyGroups;
 
     private FabricClient() {
     }
@@ -88,6 +85,7 @@ public final class FabricClient implements ClientEnvironment {
             if (manager != null && client.player != null) {
                 manager.tick();
             }
+            VoiceGroupScreen.handleKey(client, keyGroups, manager);
         });
 
         registerHud();
@@ -157,6 +155,8 @@ public final class FabricClient implements ClientEnvironment {
         }
 
         // 拖拽时给个提示，避免玩家不知道能拖
+        com.xiaozhi.voice.mc.client.VoiceQuickControls.render(gui, originX, originY + speakers.size()
+                * com.xiaozhi.voice.client.HudLayout.ROW_HEIGHT + 2);
         if (pos.isDragging()) {
             gui.drawString(font, "松开保存位置", originX, originY + speakers.size()
                     * com.xiaozhi.voice.client.HudLayout.ROW_HEIGHT + 2, 0xFFFFDD55);
@@ -166,23 +166,10 @@ public final class FabricClient implements ClientEnvironment {
     /** 画玩家头像（脸 + 帽子层）。 */
     private static void drawFace(net.minecraft.client.gui.GuiGraphics gui,
                                  UUID uuid, int x, int y) {
-        var level = Minecraft.getInstance().level;
-        if (level == null) {
-            return;
-        }
-        var player = level.getPlayerByUUID(uuid);
-        if (!(player instanceof net.minecraft.client.player.AbstractClientPlayer clientPlayer)) {
-            return;
-        }
-        net.minecraft.resources.ResourceLocation skin =
-                clientPlayer.getSkinTextureLocation();
-        if (skin == null) {
-            return;
-        }
-        int size = com.xiaozhi.voice.client.HudLayout.FACE_SIZE;
-        // 皮肤图 64x64，脸在 (8,8)，帽子层在 (40,8)
-        gui.blit(skin, x, y, 8, 8, size, size, 64, 64);
-        gui.blit(skin, x, y, 40, 8, size, size, 64, 64);
+        com.xiaozhi.voice.mc.client.VoiceHudFaces.draw(gui, uuid, x, y,
+                net.minecraft.client.player.AbstractClientPlayer::getSkinTextureLocation,
+                net.minecraft.client.multiplayer.PlayerInfo::getSkinLocation,
+                net.minecraft.client.resources.DefaultPlayerSkin::getDefaultSkin);
     }
 
     /** 拖拽：轮询鼠标左键与光标位置。 */
@@ -223,19 +210,8 @@ public final class FabricClient implements ClientEnvironment {
     }
 
     private static void dispatch(McPacket packet) {
-        if (manager == null) {
-            return;
-        }
-        if (packet instanceof WelcomePacket welcome) {
-            manager.onWelcome(welcome);
-        } else if (packet instanceof SecretPacket secret) {
-            manager.onSecret(secret);
-        } else if (packet instanceof ConfigPacket config) {
-            manager.onConfig(config);
-        } else if (packet instanceof ErrorPacket error) {
-            manager.onError(error);
-        } else if (packet instanceof PlayerStatePacket state) {
-            manager.onPlayerState(state);
+        if (manager != null) {
+            manager.accept(packet);
         }
     }
 
@@ -304,6 +280,8 @@ public final class FabricClient implements ClientEnvironment {
      * 鼠标侧键或别的键上，比强制组合键灵活。
      */
     public static void registerKeys() {
+        keyGroups = KeyBindingHelper.registerKeyBinding(VoiceGroupScreen.createKeyMapping());
+        com.xiaozhi.voice.mc.client.VoiceQuickControls.register(KeyBindingHelper::registerKeyBinding);
         keyPushToTalk = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.xiaozhi_voice.push_to_talk",
                 InputConstants.Type.KEYSYM,
@@ -347,7 +325,7 @@ public final class FabricClient implements ClientEnvironment {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p != null) {
             p.displayClientMessage(
-                    Component.literal("[小智语音] " + message), true);
+                    Component.literal("[小志语音] " + message), true);
         }
     }
 
@@ -356,7 +334,7 @@ public final class FabricClient implements ClientEnvironment {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p != null) {
             p.displayClientMessage(
-                    Component.literal("[小智语音] " + message)
+                    Component.literal("[小志语音] " + message)
                             .withStyle(net.minecraft.ChatFormatting.RED), false);
         }
     }

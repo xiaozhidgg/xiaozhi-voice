@@ -34,6 +34,7 @@ public class FabricVoice implements ModInitializer {
             }
         });
 
+        FabricNetworking.register(FabricServer::managerFor);
         FabricServer.init();
         VoiceMod.log("已加载（Fabric 1.21.1）");
     }

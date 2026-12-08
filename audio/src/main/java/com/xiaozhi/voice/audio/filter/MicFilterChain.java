@@ -58,6 +58,17 @@ public class MicFilterChain {
         return new Result(isSpeech, !gate.isFullyClosed());
     }
 
+    /** Recorder-only entrypoint; changing the threshold never resets hangover mid-speech. */
+    public Result process(byte[] pcm, int thresholdDb) {
+        if (thresholdDb != appliedThresholdDb) {
+            vad.setManualThresholdDb(thresholdDb);
+            appliedThresholdDb = thresholdDb;
+        }
+        return process(pcm);
+    }
+
+    private int appliedThresholdDb;
+
     /** 重置全部状态（换设备、重新连接时调用）。 */
     public void reset() {
         vad.reset();

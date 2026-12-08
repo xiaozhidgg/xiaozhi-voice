@@ -1,8 +1,10 @@
 package com.xiaozhi.voice.protocol;
 
+import com.xiaozhi.voice.protocol.packet.AdminConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ErrorPacket;
 import com.xiaozhi.voice.protocol.packet.GroupPacket;
+import com.xiaozhi.voice.protocol.packet.GroupRangePacket;
 import com.xiaozhi.voice.protocol.packet.HelloPacket;
 import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
@@ -45,9 +47,11 @@ public final class McCodec {
             case McPacket.ID_HELLO -> HelloPacket.decode(buf);
             case McPacket.ID_WELCOME -> WelcomePacket.decode(buf);
             case McPacket.ID_CONFIG -> ConfigPacket.decode(buf);
+            case McPacket.ID_ADMIN_CONFIG -> AdminConfigPacket.decode(buf);
             case McPacket.ID_SECRET -> SecretPacket.decode(buf);
             case McPacket.ID_PLAYER_STATE -> PlayerStatePacket.decode(buf);
             case McPacket.ID_GROUP -> GroupPacket.decode(buf);
+            case McPacket.ID_GROUP_RANGE -> GroupRangePacket.decode(buf);
             case McPacket.ID_ERROR -> ErrorPacket.decode(buf);
             default -> throw new ProtocolException("未知的 MC 包 ID: " + id);
         };

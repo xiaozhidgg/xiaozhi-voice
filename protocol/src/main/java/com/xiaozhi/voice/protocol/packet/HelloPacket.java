@@ -23,12 +23,14 @@ public record HelloPacket(
     public static final int CAP_RECORDING = 1 << 1;
     /** 能力位：支持 3D 空间音频。 */
     public static final int CAP_SPATIAL = 1 << 2;
+    public static final int CAP_GROUP_INVITES = 1 << 3;
+    public static final int CAP_GROUP_RANGE = 1 << 4;
 
     public static HelloPacket create(String clientVersion) {
         return new HelloPacket(
                 Protocol.VERSION,
                 clientVersion,
-                CAP_GROUPS | CAP_RECORDING | CAP_SPATIAL);
+                CAP_GROUPS | CAP_RECORDING | CAP_SPATIAL | CAP_GROUP_INVITES | CAP_GROUP_RANGE);
     }
 
     @Override

@@ -6,9 +6,12 @@ import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.protocol.ProtocolException;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.function.Function;
 
 /**
  * Fabric 1.21.1 网络层。
@@ -24,9 +27,8 @@ public final class FabricNetworking {
     private FabricNetworking() {
     }
 
-    /** 注册通道与接收器。 */
-    public static void register(VoiceServerManager manager) {
-        // 双向都要注册，否则对端发过来会被拒
+    /** 在公共入口注册一次：客户端注册接收器前，双向载荷类型必须已就绪。 */
+    public static void register(Function<MinecraftServer, VoiceServerManager> managerForServer) {
         PayloadTypeRegistry.playC2S().register(VoicePayload.TYPE, VoicePayload.CODEC);
         PayloadTypeRegistry.playS2C().register(VoicePayload.TYPE, VoicePayload.CODEC);
 
@@ -34,6 +36,11 @@ public final class FabricNetworking {
             ServerPlayer player = context.player();
             // 网络回调不一定在主线程，切回主线程再处理（会访问玩家位置等状态）
             context.server().execute(() -> {
+                // 全局接收器跨存档复用；在服务端线程取当前实例，避免持有已关闭世界的管理器。
+                VoiceServerManager manager = managerForServer.apply(context.server());
+                if (manager == null) {
+                    return;
+                }
                 try {
                     McPacket packet = McCodec.decode(payload.data());
                     manager.handlePacket(player, packet);

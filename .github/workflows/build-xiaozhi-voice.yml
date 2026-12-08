@@ -100,7 +100,13 @@ jobs:
             com/xiaozhi/voice/server/VoiceServer.class \
             com/xiaozhi/voice/server/DistanceFilter.class \
             com/xiaozhi/voice/client/ClientManager.class \
-            com/xiaozhi/voice/mc/VoiceServerManager.class ; do
+            com/xiaozhi/voice/mc/VoiceServerManager.class \
+            com/xiaozhi/voice/mc/client/VoiceGroupScreen.class \
+            com/xiaozhi/voice/mc/client/VoiceConfigScreen.class \
+            org/lwjgl/util/opus/Opus.class \
+            windows/x64/org/lwjgl/opus/opus.dll \
+            linux/x64/org/lwjgl/opus/libopus.so \
+            macos/arm64/org/lwjgl/opus/libopus.dylib ; do
             if ! unzip -l "$JAR" | grep -q "$cls"; then
               echo "::error::缺少 $cls —— 依赖模块没打进 jar"
               MISSING=1
@@ -205,14 +211,14 @@ jobs:
             ## 使用
 
             1. 把 jar 放进服务端 `mods/`，启动后生成 `config/xiaozhi-voice/server.toml`
-            2. OP 在游戏里执行 `/xiaozhivoice` 打开配置菜单（点 `[+]/[-]` 调整）
-            3. 客户端按住 **V** 说话，**V + 左Alt** 耳语
-            4. 群组：`/xiaozhivoice group create 队名`，队友 `/xiaozhivoice group join <ID>`
+            2. OP 按 **G → 服务端配置** 编辑设置；`/xiaozhivoice` 配置命令仍可用
+            3. 客户端按住 **V** 说话，按住**左 Alt** 耳语（按键可在「选项 → 控制」里改）
+            4. 按 **G** 打开群组界面，创建、加入或管理群组
 
             ## 主要功能
 
             - 距离衰减语音：超出配置距离就听不到
             - 服务端单点配置，客户端自动同步，改配置不用重启
-            - OP 游戏内改配置（聊天栏可点击菜单 + `set` 命令）
+            - OP 游戏内改配置（原生设置页、聊天菜单及管理命令）
             - 语音群组：同组无视距离
             - 音质处理：自动增益、噪声门、语音活动检测（静音不发包省带宽）

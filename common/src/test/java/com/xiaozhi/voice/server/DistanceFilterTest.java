@@ -304,6 +304,19 @@ class DistanceFilterTest {
     }
 
     @Test
+    void groupRangeFiltersByDistanceAndDimensionUnlessUnlimited() {
+        FakePlayer source = FakePlayer.at(0, 64, 0);
+        FakePlayer edge = FakePlayer.at(5, 64, 0);
+        FakePlayer far = FakePlayer.at(6, 64, 0);
+        var elsewhere = new FakePlayer(UUID.randomUUID(), new Vec3(0, 64, 0), false, true, "minecraft:the_nether");
+        var state = new PlayerVoiceState(false, false, false, "group");
+        assertTrue(DistanceFilter.decide(source, edge, state, state, false, true, 48, 24, true, 5).send());
+        assertFalse(DistanceFilter.decide(source, far, state, state, false, true, 48, 24, true, 5).send());
+        assertFalse(DistanceFilter.decide(source, elsewhere, state, state, false, true, 48, 24, true, 5).send());
+        assertTrue(DistanceFilter.decide(source, elsewhere, state, state, false, true, 48, 24, true, 0).send());
+    }
+
+    @Test
     void groupPacketDoesNotLeakToNonMembers() {
         FakePlayer a = FakePlayer.at(0, 64, 0);
         FakePlayer b = FakePlayer.at(5, 64, 0);  // 很近

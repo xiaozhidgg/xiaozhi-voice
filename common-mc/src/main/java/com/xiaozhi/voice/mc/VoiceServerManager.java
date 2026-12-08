@@ -7,29 +7,38 @@ import com.xiaozhi.voice.protocol.config.ConfigStore;
 import com.xiaozhi.voice.protocol.data.ConfigKey;
 import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
 import com.xiaozhi.voice.protocol.data.VoiceGroup;
+import com.xiaozhi.voice.protocol.packet.AdminConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ErrorPacket;
-import com.xiaozhi.voice.protocol.packet.GroupAction;
 import com.xiaozhi.voice.protocol.packet.GroupPacket;
+import com.xiaozhi.voice.protocol.packet.GroupRangePacket;
 import com.xiaozhi.voice.protocol.packet.HelloPacket;
 import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
+import com.xiaozhi.voice.server.AdminConfigService;
 import com.xiaozhi.voice.server.Authenticator;
 import com.xiaozhi.voice.server.ConfigEditor;
 import com.xiaozhi.voice.server.GroupManager;
+import com.xiaozhi.voice.server.GroupService;
 import com.xiaozhi.voice.server.PlayerSource;
 import com.xiaozhi.voice.server.PlayerStateManager;
 import com.xiaozhi.voice.server.PlayerView;
 import com.xiaozhi.voice.server.VoiceServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
-import java.util.List;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -61,10 +70,15 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     }
 
     private final ConfigStore config = new ConfigStore();
+    private final AdminConfigService configAdmin = new AdminConfigService(config, this::pushConfigToAll);
     private final Authenticator authenticator = new Authenticator();
     private final PlayerStateManager states = new PlayerStateManager();
+    private final Map<UUID, ServerPlayer> online = new HashMap<>();
+    private final Set<UUID> inviteCapable = new HashSet<>();
+    private final Set<UUID> rangeCapable = new HashSet<>();
+    private GroupManager groupManager;
     /** 群组管理器。人数上限随配置变化，所以在 start() 时创建。 */
-    private GroupManager groups;
+    private GroupService groups;
 
     private final McPacketSender sender;
     private final PlayerSource players;
@@ -93,8 +107,12 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             LOG.error("读取配置失败，使用默认值: {}", configPath, e);
         }
 
-        groups = new GroupManager(config.getInt(ConfigKey.MAX_GROUP_SIZE));
-        voiceServer = new VoiceServer(config, authenticator, states, players);
+        groupManager = new GroupManager(() -> config.getInt(ConfigKey.MAX_GROUP_SIZE));
+        groups = new GroupService(groupManager,
+                states, () -> config.getBoolean(ConfigKey.ENABLE_GROUPS), sender::sendToPlayerById,
+                id -> online.containsKey(id) && inviteCapable.contains(id), this::notifyGroupInvitation,
+                this::notifyGroupInviteAccepted);
+        voiceServer = new VoiceServer(config, authenticator, states, players, groupManager::range);
         try {
             voiceServer.start();
             running = true;
@@ -107,6 +125,9 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     /** 服务端关闭时调用。 */
     public void stop() {
         running = false;
+        online.clear();
+        inviteCapable.clear();
+        rangeCapable.clear();
         if (voiceServer != null) {
             voiceServer.stop();
         }
@@ -127,11 +148,15 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     // ── 玩家事件 ────────────────────────────────────────────
 
     public void onPlayerJoin(ServerPlayer player) {
+        online.put(player.getUUID(), player);
         states.register(player.getUUID());
         // 客户端装了 mod 就会主动发 Hello，这里不主动推
     }
 
     public void onPlayerLeave(ServerPlayer player) {
+        online.remove(player.getUUID());
+        inviteCapable.remove(player.getUUID());
+        rangeCapable.remove(player.getUUID());
         states.unregister(player.getUUID());
         if (groups != null) {
             groups.onPlayerLeave(player.getUUID());
@@ -154,112 +179,26 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return true;
         }
         if (packet instanceof PlayerStatePacket state) {
-            states.set(state.playerId(), state.state());
+            states.applyClientReport(player.getUUID(), state.state());
+            return true;
+        }
+        if (packet instanceof AdminConfigPacket.Request request) {
+            sender.sendToPlayer(player, configAdmin.handle(player.hasPermissions(2), request));
+            return true;
+        }
+        if (packet instanceof GroupRangePacket range) {
+            handleGroupRange(player, range);
             return true;
         }
         if (packet instanceof GroupPacket group) {
-            handleGroup(player, group);
+            if (groups != null) {
+                groups.handle(player.getUUID(), group);
+            } else {
+                sender.sendToPlayer(player, GroupPacket.error(group.action(), "群组功能未初始化"));
+            }
             return true;
         }
         return false;
-    }
-
-    /**
-     * 处理群组操作。
-     *
-     * <p>成功后要同步两处状态：
-     * <ul>
-     *   <li>{@link GroupManager}：群组本身</li>
-     *   <li>{@link PlayerStateManager}：玩家的 groupId（转发音频时要用）</li>
-     * </ul>
-     * 只更新一处会导致"能加入群组但音频不走群组"的诡异问题。
-     */
-    private void handleGroup(ServerPlayer player, GroupPacket packet) {
-        UUID uuid = player.getUUID();
-        GroupManager.Result result = applyGroupAction(
-                uuid, packet.action(), packet.groupId(), packet.password(),
-                packet.targetPlayer(),
-                packet.group() != null && packet.group().open());
-
-        if (!result.success()) {
-            sender.sendToPlayer(player, GroupPacket.error(packet.action(), result.message()));
-            return;
-        }
-
-        // 状态同步与成员广播已由 applyGroupAction 完成，这里只需回复请求者
-        if (packet.action() == GroupAction.LIST) {
-            sender.sendToPlayer(player, new GroupPacket(
-                    GroupAction.LIST, "", "", null, null,
-                    groups.publicGroups(), ""));
-            return;
-        }
-
-        sender.sendToPlayer(player, new GroupPacket(
-                GroupAction.UPDATE, "", "", null, result.group(), List.of(), ""));
-        LOG.debug("玩家 {} 执行群组操作 {}", player.getName().getString(), packet.action());
-    }
-
-    /**
-     * 执行一次群组动作。
-     *
-     * <p>网络包和命令都走这里，保证两条路径行为一致
-     * （否则会出现"命令能做但界面做不到"的偏差）。
-     *
-     * @param open 仅 CREATE 使用，表示是否公开群组
-     */
-    public GroupManager.Result applyGroupAction(UUID playerId, GroupAction action,
-                                                String groupId, String password,
-                                                UUID target, boolean open) {
-        if (!config.getBoolean(ConfigKey.ENABLE_GROUPS)) {
-            return new GroupManager.Result(false, "服务端已关闭群组功能", null);
-        }
-        if (groups == null) {
-            return new GroupManager.Result(false, "群组功能未初始化", null);
-        }
-
-        GroupManager.Result result = switch (action) {
-            case CREATE -> groups.create(playerId, groupId, password, open);
-            case JOIN -> groups.join(playerId, groupId, password);
-            case LEAVE -> groups.leave(playerId);
-            case KICK -> target == null
-                    ? new GroupManager.Result(false, "未指定目标玩家", null)
-                    : groups.kick(playerId, groupId, target);
-            case DISBAND -> groups.disband(playerId, groupId);
-            case LIST -> new GroupManager.Result(true, "", null);
-            case INVITE, UPDATE -> new GroupManager.Result(false, "该动作由服务端发起", null);
-        };
-
-        if (result.success()) {
-            syncGroupState(playerId);
-            if (result.group() != null) {
-                for (UUID member : result.group().members()) {
-                    if (!member.equals(playerId)) {
-                        syncGroupState(member);
-                    }
-                }
-                // 通知所有成员群组状态变了（成员列表/群主可能有变）
-                broadcastGroupUpdate(result.group());
-            }
-        }
-        return result;
-    }
-
-    /** 把群组状态推给所有成员。 */
-    private void broadcastGroupUpdate(VoiceGroup group) {
-        GroupPacket update = new GroupPacket(
-                GroupAction.UPDATE, "", "", null, group, List.of(), "");
-        for (UUID member : group.members()) {
-            sender.sendToPlayerById(member, update);
-        }
-    }
-
-    /** 把群组归属同步到玩家状态（语音转发靠它判断同组）。 */
-    private void syncGroupState(UUID playerId) {
-        if (groups == null) {
-            return;
-        }
-        VoiceGroup g = groups.groupOf(playerId);
-        states.setGroup(playerId, g == null ? null : g.id());
     }
 
     private void handleHello(ServerPlayer player, HelloPacket hello) {
@@ -269,25 +208,74 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return;
         }
 
-        if (!config.getBoolean(ConfigKey.ENABLE_GROUPS)) {
-            // 群组关闭只影响群组，不影响语音本身
-        }
+        if ((hello.capabilities() & HelloPacket.CAP_GROUP_INVITES) != 0) inviteCapable.add(player.getUUID());
+        else inviteCapable.remove(player.getUUID());
+        if (hello.supports(HelloPacket.CAP_GROUP_RANGE)) rangeCapable.add(player.getUUID());
+        else rangeCapable.remove(player.getUUID());
 
         // 1) 告知语音地址
         sender.sendToPlayer(player, new WelcomePacket(
                 Protocol.VERSION,
-                voiceServer == null ? config.getInt(ConfigKey.PORT) : voiceServer.boundPort(),
+                config.advertisedVoicePort(activeVoicePort()),
                 config.getString(ConfigKey.VOICE_HOST),
-                config.getBoolean(ConfigKey.FORCE_VOICE_CHAT)));
+                config.getBoolean(ConfigKey.FORCE_VOICE_CHAT), true, true, true, true));
 
         // 2) 下发一次性密钥
         byte[] secret = authenticator.issueSecret(player.getUUID());
         sender.sendToPlayer(player, new SecretPacket(secret));
 
         // 3) 下发配置快照
-        sender.sendToPlayer(player, new ConfigPacket(config.toSnapshot(Protocol.VERSION)));
+        sender.sendToPlayer(player, new ConfigPacket(snapshot()));
+
+        if (groups != null) {
+            groups.syncClient(player.getUUID());
+        }
 
         LOG.debug("已向 {} 下发语音握手信息", player.getName().getString());
+    }
+
+    private void handleGroupRange(ServerPlayer player, GroupRangePacket request) {
+        UUID id = player.getUUID();
+        if (!rangeCapable.contains(id) || request.action() == GroupRangePacket.Action.STATE) return;
+        VoiceGroup group = groupManager == null ? null : groupManager.groupOf(id);
+        if (group == null || !group.id().equals(request.groupId()) || !config.getBoolean(ConfigKey.ENABLE_GROUPS)) {
+            sender.sendToPlayer(player, new GroupRangePacket(GroupRangePacket.Action.STATE, request.groupId(), 0, "当前不在这个群组中"));
+            return;
+        }
+        if (request.action() == GroupRangePacket.Action.SET && !groupManager.setRange(id, group.id(), request.distance())) {
+            sender.sendToPlayer(player, new GroupRangePacket(GroupRangePacket.Action.STATE, group.id(), groupManager.range(group.id()),
+                    "只有群主可以设置有效的接收距离"));
+            return;
+        }
+        var value = new GroupRangePacket(GroupRangePacket.Action.STATE, group.id(), groupManager.range(group.id()), "");
+        if (request.action() == GroupRangePacket.Action.READ) sender.sendToPlayer(player, value);
+        else for (UUID member : group.members()) if (rangeCapable.contains(member)) sender.sendToPlayerById(member, value);
+    }
+
+    private void notifyGroupInvitation(GroupService.Invitation invite) {
+        ServerPlayer target = online.get(invite.target());
+        ServerPlayer from = online.get(invite.inviter());
+        if (target == null || from == null) return;
+        var button = Component.translatable("screen.xiaozhi_voice.invite.open")
+                .withStyle(style -> style.withColor(ChatFormatting.AQUA).withUnderlined(true)
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/" + VoiceCommand.INVITE_LINK + " " + invite.token())));
+        target.sendSystemMessage(Component.translatable("screen.xiaozhi_voice.invite.chat",
+                from.getName().getString(), invite.groupName(), button));
+    }
+
+    private void notifyGroupInviteAccepted(UUID memberId, UUID joinedId) {
+        ServerPlayer joined = online.get(joinedId);
+        if (joined == null || joined.getServer() == null) return;
+        var players = joined.getServer().getPlayerList();
+        var recipient = players.getPlayer(memberId);
+        var player = players.getPlayer(joinedId);
+        if (recipient == null || player == null) return;
+        recipient.sendSystemMessage(Component.translatableWithFallback(
+                "screen.xiaozhi_voice.invite.member_joined", "%s 已接受邀请并加入语音群组。", player.getName().getString()));
+    }
+
+    @Override public boolean openGroupInvite(ServerPlayer player, String token) {
+        return groups != null && groups.openInvite(player.getUUID(), token);
     }
 
     // ── 推送 ────────────────────────────────────────────────
@@ -300,14 +288,14 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
      */
     @Override
     public void pushConfigToAll() {
-        ConfigSnapshot snapshot = config.toSnapshot(Protocol.VERSION);
+        ConfigSnapshot snapshot = snapshot();
         sender.sendToAll(new ConfigPacket(snapshot));
         LOG.info("已推送配置快照给所有在线客户端");
     }
 
     @Override
-    public void saveConfig() throws IOException {
-        config.save();
+    public AdminConfigService configAdmin() {
+        return configAdmin;
     }
 
     @Override
@@ -317,6 +305,7 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
         }
         int sessions = voiceServer == null ? 0 : voiceServer.sessionCount();
         return "运行中 · UDP " + voiceServer.boundPort()
+                + " · 对外端口 " + config.advertisedVoicePort(activeVoicePort())
                 + " · 已连接 " + sessions + " 人"
                 + " · 最大距离 " + ConfigEditor.displayValue(
                         ConfigKey.MAX_VOICE_DISTANCE, config.get(ConfigKey.MAX_VOICE_DISTANCE));
@@ -327,43 +316,13 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
         return config;
     }
 
-    @Override
-    public GroupManager.Result groupAction(UUID playerId, GroupAction action,
-                                           String groupId, String password,
-                                           UUID target, boolean open) {
-        return applyGroupAction(playerId, action, groupId, password, target, open);
-    }
-
-    @Override
-    public VoiceGroup groupOf(UUID playerId) {
-        return groups == null ? null : groups.groupOf(playerId);
-    }
-
-    @Override
-    public List<VoiceGroup> publicGroups() {
-        return groups == null ? List.of() : groups.publicGroups();
-    }
-
-    @Override
-    public GroupManager.Result disbandGroup(UUID playerId, String groupId) {
-        // 解散会让所有成员失去归属，需要先收集成员再执行
-        VoiceGroup group = groups == null ? null : groups.get(groupId);
-        List<UUID> members = group == null ? List.of() : List.copyOf(group.members());
-
-        GroupManager.Result r = applyGroupAction(playerId,
-                GroupAction.DISBAND, groupId, "", null, false);
-
-        if (r.success()) {
-            for (UUID m : members) {
-                syncGroupState(m);
-            }
-        }
-        return r;
-    }
-
     /** 供平台层查询配置（例如客户端握手时）。 */
     public ConfigSnapshot snapshot() {
-        return config.toSnapshot(Protocol.VERSION);
+        return config.toSnapshot(Protocol.VERSION, activeVoicePort());
+    }
+
+    private int activeVoicePort() {
+        return running && voiceServer != null ? voiceServer.boundPort() : config.getInt(ConfigKey.PORT);
     }
 
     public Authenticator authenticator() {

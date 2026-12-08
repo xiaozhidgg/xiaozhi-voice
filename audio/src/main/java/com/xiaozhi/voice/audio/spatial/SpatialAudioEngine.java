@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToDoubleFunction;
 
 /**
  * 3D 空间音频引擎。
@@ -42,11 +43,12 @@ public class SpatialAudioEngine implements SafeCloseable {
     private final Map<UUID, SourceState> sourceStates = new ConcurrentHashMap<>();
 
     /** 声源位置 + 服务端给的可听距离。 */
-    private record SourceState(Vec3 position, float maxDistance) {
+    private record SourceState(Vec3 position, float maxDistance, boolean group) {
     }
 
     /** 衰减模型。可热切换（服务端配置变更时）。 */
     private volatile Attenuation attenuation;
+    private ToDoubleFunction<UUID> playerGain = id -> 1.0;
 
     /** 监听者（相机）位置，用于算距离。 */
     private volatile Vec3 listenerPosition;
@@ -75,15 +77,12 @@ public class SpatialAudioEngine implements SafeCloseable {
             return;
         }
         this.listenerPosition = position;
-        AL10.alListener3f(AL10.AL_POSITION,
-                (float) position.x(), (float) position.y(), (float) position.z());
-
-        // OpenAL 要求 6 个浮点：forward(x,y,z) + up(x,y,z)
-        float[] orientation = {
-                (float) forward.x(), (float) forward.y(), (float) forward.z(),
-                (float) up.x(), (float) up.y(), (float) up.z()
-        };
-        AL10.alListenerfv(AL10.AL_ORIENTATION, orientation);
+        try (var ignored = context.bind()) {
+            AL10.alListener3f(AL10.AL_POSITION, (float) position.x(), (float) position.y(), (float) position.z());
+            float[] orientation = {(float) forward.x(), (float) forward.y(), (float) forward.z(),
+                    (float) up.x(), (float) up.y(), (float) up.z()};
+            AL10.alListenerfv(AL10.AL_ORIENTATION, orientation);
+        }
     }
 
     /**
@@ -94,17 +93,28 @@ public class SpatialAudioEngine implements SafeCloseable {
      * @param pcm        已解码的 PCM（16-bit LE 立体声）
      * @param maxDistance 服务端下发的可听距离
      */
-    public void play(UUID speakerId, Vec3 position, byte[] pcm, float maxDistance) {
+    public boolean play(UUID speakerId, Vec3 position, byte[] pcm, float maxDistance) {
         if (closed || pcm == null || pcm.length == 0) {
-            return;
+            return false;
         }
+        try (var ignored = context.bind()) {
+            return playBound(speakerId, position, pcm, maxDistance, false);
+        }
+    }
+
+    public boolean playGroup(UUID speakerId, Vec3 position, byte[] pcm) {
+        if (closed || pcm == null || pcm.length == 0) return false;
+        try (var ignored = context.bind()) { return playBound(speakerId, position, pcm, 1F, true); }
+    }
+
+    private boolean playBound(UUID speakerId, Vec3 position, byte[] pcm, float maxDistance, boolean group) {
         SpatialSource source = sources.get(speakerId);
         if (source == null) {
             if (sources.size() >= MAX_SOURCES) {
                 // 声源已满，先清理空闲的
                 cleanup(true);
                 if (sources.size() >= MAX_SOURCES) {
-                    return;  // 仍然满，丢弃本次音频
+                    return false;  // 仍然满，丢弃本次音频
                 }
             }
             source = new SpatialSource();
@@ -112,10 +122,10 @@ public class SpatialAudioEngine implements SafeCloseable {
         }
         source.setPosition(position.x(), position.y(), position.z());
         source.setMaxDistance(maxDistance);
-        sourceStates.put(speakerId, new SourceState(position, maxDistance));
+        sourceStates.put(speakerId, new SourceState(position, maxDistance, group));
         // 立刻按当前距离设一次增益，避免第一帧以全音量播出去再突然变小
         applyGain(speakerId, source);
-        source.queuePcm(pcm);
+        return source.queuePcm(pcm);
     }
 
     /** 玩家离开或停止说话时清除其声源。 */
@@ -123,7 +133,7 @@ public class SpatialAudioEngine implements SafeCloseable {
         sourceStates.remove(speakerId);
         SpatialSource source = sources.remove(speakerId);
         if (source != null) {
-            source.close();
+            try (var ignored = context.bind()) { source.close(); }
         }
     }
 
@@ -138,32 +148,45 @@ public class SpatialAudioEngine implements SafeCloseable {
         }
         // 增益每帧更新：玩家在移动，距离一直在变。
         // 这一步不能像清理那样限流，否则音量会一跳一跳的。
-        updateGains();
-
-        long now = System.currentTimeMillis();
-        if (now - lastCleanup < 1_000L) {
-            return;
+        if (sources.isEmpty()) return;
+        try (var ignored = context.bind()) {
+            updateGains();
+            long playbackNow = System.nanoTime();
+            sources.values().forEach(source -> source.servicePlayback(playbackNow));
+            long now = System.currentTimeMillis();
+            if (now - lastCleanup >= 1_000L) {
+                lastCleanup = now;
+                cleanup(false);
+            }
         }
-        lastCleanup = now;
-        cleanup(false);
     }
 
     /** 按当前监听者位置重算单个声源的增益。 */
     private void applyGain(UUID speakerId, SpatialSource source) {
-        Vec3 listener = listenerPosition;
         SourceState state = sourceStates.get(speakerId);
-        if (listener == null || state == null) {
-            return;
-        }
-        float distance = (float) listener.distanceTo(state.position());
-        source.setGain(attenuation.gain(distance, state.maxDistance()));
+        if (state != null) source.setGain(state.group() ? groupGain(speakerId) : effectiveGain(speakerId, state.position(), state.maxDistance()));
     }
+
+    public float effectiveGain(UUID speakerId, Vec3 position, float maxDistance) {
+        Vec3 listener = listenerPosition;
+        float spatial = listener == null ? 1F : attenuation.gain((float) listener.distanceTo(position), maxDistance);
+        return Math.max(0F, Math.min(2.25F, spatial * (float) playerGain.applyAsDouble(speakerId)));
+    }
+
+    public float groupGain(UUID speakerId) {
+        return Math.max(0F, Math.min(2.25F, (float) playerGain.applyAsDouble(speakerId)));
+    }
+
+    public void setPlayerGain(ToDoubleFunction<UUID> gain) {
+        playerGain = gain;
+        if (!closed && !sources.isEmpty()) try (var ignored = context.bind()) { updateGains(); }
+    }
+
+    /** Native test and diagnostics can inspect voice sources without touching the game context. */
+    public AlContext.Scope bindForInspection() { return context.bind(); }
 
     /** 重算所有声源的增益。 */
     private void updateGains() {
-        if (listenerPosition == null) {
-            return;
-        }
         sources.forEach((id, source) -> applyGain(id, source));
     }
 
@@ -179,6 +202,14 @@ public class SpatialAudioEngine implements SafeCloseable {
         });
         for (UUID id : toRemove) {
             remove(id);
+        }
+    }
+
+    public void clearSources() {
+        if (!closed && !sources.isEmpty()) try (var ignored = context.bind()) {
+            sources.values().forEach(SpatialSource::close);
+            sources.clear();
+            sourceStates.clear();
         }
     }
 
@@ -209,8 +240,12 @@ public class SpatialAudioEngine implements SafeCloseable {
             return;
         }
         closed = true;
-        sources.values().forEach(SpatialSource::close);
-        sources.clear();
-        context.close();
+        try (var ignored = context.bind()) {
+            sources.values().forEach(SpatialSource::close);
+            sources.clear();
+            sourceStates.clear();
+        } finally {
+            context.close();
+        }
     }
 }

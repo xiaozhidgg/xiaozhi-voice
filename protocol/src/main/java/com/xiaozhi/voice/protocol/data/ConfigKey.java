@@ -27,7 +27,11 @@ public enum ConfigKey {
 
     VOICE_HOST("voice_host", "语音主机", ValueKind.STRING, ApplyMode.LIVE,
             "", 0, 0, null,
-            "客户端连接的语音主机地址。留空表示与 MC 同一主机；内网穿透时填公网地址"),
+            "客户端连接的语音主机地址（不含端口）。留空表示与 MC 同一主机"),
+
+    VOICE_PUBLIC_PORT("voice_public_port", "对外语音端口", ValueKind.INT, ApplyMode.LIVE,
+            0, 0, 65535, null,
+            "客户端连接的公网 UDP 端口。0 表示使用当前实际监听端口；不会改变本机监听"),
 
     MAX_VOICE_DISTANCE("max_voice_distance", "最大语音距离", ValueKind.DOUBLE, ApplyMode.LIVE,
             48.0D, 1.0D, 512.0D, null,
@@ -190,13 +194,22 @@ public enum ConfigKey {
                 } else {
                     throw new IllegalArgumentException(displayName + " 应为数值");
                 }
-                if (v < min || v > max) {
+                if (!Double.isFinite(v) || v < min || v > max) {
                     throw new IllegalArgumentException(
                             displayName + " 超出范围 [" + min + ", " + max + "]: " + v);
                 }
                 yield v;
             }
-            case STRING -> String.valueOf(value);
+            case STRING -> {
+                String text = String.valueOf(value);
+                if (this == VOICE_HOST) {
+                    text = text.trim();
+                    if (text.matches("[0-9]+") || text.contains("/") || text.chars().anyMatch(Character::isWhitespace)
+                            || text.indexOf(':') >= 0 && text.indexOf(':') == text.lastIndexOf(':'))
+                        throw new IllegalArgumentException("语音主机请填域名或 IP，端口单独填写");
+                }
+                yield text;
+            }
             case ENUM -> {
                 String s = String.valueOf(value);
                 if (!choices().contains(s)) {

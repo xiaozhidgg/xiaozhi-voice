@@ -14,6 +14,10 @@ public enum GroupAction {
     LIST,
     /** 邀请玩家。 */
     INVITE,
+    INVITE_SENT,
+    INVITE_OPEN,
+    INVITE_ACCEPT,
+    INVITE_DECLINE,
     /** 踢出成员。 */
     KICK,
     /** 解散群组（仅所有者）。 */

@@ -7,6 +7,7 @@ import com.xiaozhi.voice.protocol.config.ConfigStore;
 import com.xiaozhi.voice.protocol.data.ConfigKey;
 import com.xiaozhi.voice.protocol.packet.udp.UdpAuthAckPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpAuthPacket;
+import com.xiaozhi.voice.protocol.packet.udp.UdpKeepAlivePacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpMicPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpSoundPacket;
 import org.junit.jupiter.api.AfterEach;
@@ -131,6 +132,51 @@ class VoiceServerE2ETest {
                 new UdpAuthPacket(Protocol.VERSION, id, secret, nonce));
 
         assertEquals(nonce, ack.nonce(), "nonce 必须回显，否则客户端无法确认应答属于自己");
+    }
+
+    @Test
+    void authenticatedClientReceivesEncryptedKeepAliveReplies() throws IOException {
+        UUID id = UUID.randomUUID();
+        players.add(id, 0, 64, 0);
+        assertTrue(authenticate(clientA, id).success());
+        byte[] key = authenticator.activeKey(id);
+        for (long sequence = 1; sequence <= 2; sequence++) {
+            UdpKeepAlivePacket ping = new UdpKeepAlivePacket(100 + sequence);
+            sendEncrypted(clientA, key, sequence, UdpCodec.encode(ping));
+            byte[] buf = new byte[256];
+            DatagramPacket reply = new DatagramPacket(buf, buf.length);
+            clientA.receive(reply);
+            assertEquals(0x01, buf[0], "保活应答必须加密");
+            long replySequence = java.nio.ByteBuffer.wrap(buf, 1, 8).getLong();
+            assertEquals(Long.MIN_VALUE | sequence, replySequence, "双向序号分开且应答依次递增");
+            byte[] cipher = java.util.Arrays.copyOfRange(buf, 9, reply.getLength());
+            assertEquals(ping, UdpCodec.decode(Crypto.decrypt(key, replySequence, cipher)));
+        }
+    }
+
+    @Test
+    void authenticatedLoopbackReturnsAudioOnlyToItsOriginator() throws Exception {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        players.add(a, 0, 64, 0);
+        players.add(b, 2, 64, 0);
+        assertTrue(authenticate(clientA, a).success());
+        assertTrue(authenticate(clientB, b).success());
+        var loop = new com.xiaozhi.voice.protocol.packet.udp.UdpLoopbackPacket(1, 123, 456, new byte[]{7,8,9});
+        byte[] key = authenticator.activeKey(a);
+        sendEncrypted(clientA, key, 1, UdpCodec.encode(loop));
+        byte[] buf = new byte[256];
+        var reply = new DatagramPacket(buf, buf.length);
+        clientA.receive(reply);
+        assertEquals(1, buf[0]);
+        long replySequence = java.nio.ByteBuffer.wrap(buf, 1, 8).getLong();
+        var echo = (com.xiaozhi.voice.protocol.packet.udp.UdpLoopbackPacket) UdpCodec.decode(Crypto.decrypt(key, replySequence,
+                java.util.Arrays.copyOfRange(buf, 9, reply.getLength())));
+        assertEquals(123, echo.token());
+        assertEquals(456, echo.sentNanos());
+        assertEquals(7, echo.opus()[0]);
+        clientB.setSoTimeout(250);
+        org.junit.jupiter.api.Assertions.assertThrows(java.net.SocketTimeoutException.class,
+                () -> clientB.receive(new DatagramPacket(new byte[256], 256)));
     }
 
     // ── 音频转发 ────────────────────────────────────────────

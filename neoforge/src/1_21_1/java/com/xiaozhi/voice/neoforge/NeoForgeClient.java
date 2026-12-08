@@ -64,7 +64,7 @@ public final class NeoForgeClient {
     public static void notify(String message, boolean actionBar) {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p != null) {
-            p.displayClientMessage(Component.literal("[小智语音] " + message), actionBar);
+            p.displayClientMessage(Component.literal("[小志语音] " + message), actionBar);
         }
     }
 }

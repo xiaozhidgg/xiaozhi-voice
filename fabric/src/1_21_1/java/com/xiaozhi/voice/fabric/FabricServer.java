@@ -32,7 +32,12 @@ public final class FabricServer {
     private FabricServer() {
     }
 
-    /** 客户端装 mod 时为 false，服务端不用管它。 */
+    /** 只在服务端线程调用；不把旧连接的包交给新打开的世界。 */
+    static VoiceServerManager managerFor(MinecraftServer source) {
+        return source == server ? manager : null;
+    }
+
+    /** 绑定独立服务端和单人世界的生命周期。 */
     public static void init() {
         ServerLifecycleEvents.SERVER_STARTING.register(s -> {
             server = s;
@@ -69,7 +74,6 @@ public final class FabricServer {
             );
 
             manager.start(configDir);
-            FabricNetworking.register(manager);
             LOG.info("语音服务已装配，配置目录 {}", configDir);
         });
 
@@ -99,15 +103,8 @@ public final class FabricServer {
             }
         });
 
-        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
-            if (manager == null) {
-                // 命令注册早于 SERVER_STARTING 时，延迟到一个空壳上
-                // 正常顺序下 manager 已存在（SERVER_STARTING 先触发）
-                LOG.debug("命令注册时语音管理器尚未就绪，跳过");
-                return;
-            }
-            VoiceCommand.register(dispatcher, manager);
-        });
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+                VoiceCommand.registerDeferred(dispatcher, source -> managerFor(source.getServer())));
     }
 
     /** 配置菜单需要暴露给客户端命令（可选）。 */

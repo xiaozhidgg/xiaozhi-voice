@@ -32,8 +32,10 @@ public interface McPacket {
     String ID_HELLO = "hello";
     String ID_WELCOME = "welcome";
     String ID_CONFIG = "config";
+    String ID_ADMIN_CONFIG = "admin_config";
     String ID_SECRET = "secret";
     String ID_PLAYER_STATE = "player_state";
     String ID_GROUP = "group";
+    String ID_GROUP_RANGE = "group_range";
     String ID_ERROR = "error";
 }

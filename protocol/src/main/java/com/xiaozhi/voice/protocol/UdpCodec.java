@@ -5,6 +5,7 @@ import com.xiaozhi.voice.protocol.packet.udp.UdpAuthPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpKeepAlivePacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpMicPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpSoundPacket;
+import com.xiaozhi.voice.protocol.packet.udp.UdpLoopbackPacket;
 
 /**
  * UDP 包编解码。
@@ -44,6 +45,7 @@ public final class UdpCodec {
             case UdpPacket.ID_KEEP_ALIVE -> UdpKeepAlivePacket.decode(buf);
             case UdpPacket.ID_MIC -> UdpMicPacket.decode(buf);
             case UdpPacket.ID_SOUND -> UdpSoundPacket.decode(buf);
+            case UdpPacket.ID_LOOPBACK -> UdpLoopbackPacket.decode(buf);
             default -> throw new ProtocolException("未知的 UDP 包 ID: " + id);
         };
     }

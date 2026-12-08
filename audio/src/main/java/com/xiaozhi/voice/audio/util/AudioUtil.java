@@ -98,6 +98,28 @@ public final class AudioUtil {
         }
     }
 
+    public record PcmLevel(int rmsPercent, int peakPercent) {
+        public static final PcmLevel SILENT = new PcmLevel(0, 0);
+    }
+
+    /** Measure per-sample magnitude after applying and saturating a linear gain. */
+    public static PcmLevel measurePcm(byte[] pcm, float gain) {
+        if (pcm == null || pcm.length < 2 || gain <= 0) return PcmLevel.SILENT;
+        int peak = 0, count = pcm.length / 2;
+        long squares = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int sample = scaleSample((short) ((pcm[i] & 255) | (pcm[i + 1] << 8)), gain);
+            peak = Math.max(peak, Math.abs(sample));
+            squares += (long) sample * sample;
+        }
+        return new PcmLevel((int) Math.round(Math.sqrt((double) squares / count) * 100 / 32768),
+                (int) Math.round(peak * 100.0 / 32768));
+    }
+
+    public static short scaleSample(short sample, float gain) {
+        return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample * gain)));
+    }
+
     /** 按百分制音量调整 PCM。 */
     public static void changeVolume(byte[] pcm, int volume, int multiplier) {
         if (volume == 100) {

@@ -42,7 +42,7 @@ public final class ConfigMenuRenderer {
     public static List<Component> build(com.xiaozhi.voice.protocol.config.ConfigStore store) {
         List<Component> lines = new ArrayList<>();
 
-        lines.add(Component.literal("═══ 小智语音 · 服务端配置 ═══")
+        lines.add(Component.literal("═══ 小志语音 · 服务端配置 ═══")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
         lines.add(Component.literal("点击 [+]/[-] 调整，或点数值用命令精确设置")
                 .withStyle(ChatFormatting.DARK_GRAY));
@@ -133,7 +133,7 @@ public final class ConfigMenuRenderer {
 
     /** 单行提示（用于命令反馈）。 */
     public static Component notice(String text, ChatFormatting color) {
-        return Component.literal("[小智语音] ").withStyle(ChatFormatting.GOLD)
+        return Component.literal("[小志语音] ").withStyle(ChatFormatting.GOLD)
                 .append(Component.literal(text).withStyle(color));
     }
 

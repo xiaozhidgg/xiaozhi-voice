@@ -2,6 +2,7 @@ package com.xiaozhi.voice.audio.spatial;
 
 import com.xiaozhi.voice.audio.AudioFormat;
 import com.xiaozhi.voice.audio.api.SafeCloseable;
+import com.xiaozhi.voice.audio.util.AudioUtil;
 import org.lwjgl.openal.AL10;
 
 import java.util.ArrayDeque;
@@ -18,8 +19,11 @@ import java.util.Deque;
  */
 public class SpatialSource implements SafeCloseable {
 
-    /** 预分配的 buffer 数量。3 个足够覆盖一个包的播放时间（20ms × 3 = 60ms 缓冲）。 */
-    private static final int BUFFER_COUNT = 3;
+    /** 容纳 50 ms 游戏 tick 批量提交的帧以及短时到包抖动；并不预填整个缓冲。 */
+    private static final int BUFFER_COUNT = 6;
+    private static final int START_FRAMES = 2;
+    private static final long START_WAIT_NANOS = 40_000_000L;
+    private long pendingSinceNanos;
 
     private final int sourceId;
     private final int[] buffers = new int[BUFFER_COUNT];
@@ -80,11 +84,11 @@ public class SpatialSource implements SafeCloseable {
         }
     }
 
-    /** 设置音量（0.0~1.0），用于额外的音量控制（如玩家单独音量）。 */
+    /** OpenAL handles attenuation up to unity; gains above unity are applied to PCM when queued. */
     public void setGain(float gain) {
-        this.gain = Math.max(0F, Math.min(1F, gain));
+        this.gain = Math.max(0F, Math.min(2.25F, gain));
         if (!closed) {
-            AL10.alSourcef(sourceId, AL10.AL_GAIN, this.gain);
+            AL10.alSourcef(sourceId, AL10.AL_GAIN, Math.min(1F, this.gain));
         }
     }
 
@@ -94,16 +98,17 @@ public class SpatialSource implements SafeCloseable {
      * <p>若所有 buffer 都在使用中（播放跟不上投递），丢弃这一帧。
      * 语音场景下丢帧比累积延迟好。
      */
-    public void queuePcm(byte[] pcm) {
-        if (closed || pcm == null || pcm.length == 0) {
-            return;
+    public boolean queuePcm(byte[] pcm) {
+        if (closed || pcm == null || pcm.length < 2 || (pcm.length & 1) != 0) {
+            return false;
         }
         recycleProcessedBuffers();
+        if (AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE) == AL10.AL_STOPPED) AL10.alSourceRewind(sourceId);
 
         Integer bufferId = freeBuffers.poll();
         if (bufferId == null) {
             // 没有空闲 buffer，说明播放积压，丢弃当前帧
-            return;
+            return false;
         }
 
         // alBufferData 只接受 ByteBuffer / ShortBuffer / 数组类型中的
@@ -111,7 +116,17 @@ public class SpatialSource implements SafeCloseable {
         // 用 memAlloc + memFree 而非 ByteBuffer.allocate，避免额外一次堆拷贝。
         java.nio.ByteBuffer buf = org.lwjgl.system.MemoryUtil.memAlloc(pcm.length);
         try {
-            buf.put(pcm).flip();
+            float currentGain = gain;
+            if (currentGain <= 1F) {
+                buf.put(pcm);
+            } else {
+                buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i + 1 < pcm.length; i += 2) {
+                    short sample = (short) ((pcm[i] & 255) | (pcm[i + 1] << 8));
+                    buf.putShort(AudioUtil.scaleSample(sample, currentGain));
+                }
+            }
+            buf.flip();
             AL10.alBufferData(bufferId, AL10.AL_FORMAT_STEREO16, buf, AudioFormat.SAMPLE_RATE);
         } finally {
             org.lwjgl.system.MemoryUtil.memFree(buf);
@@ -120,12 +135,27 @@ public class SpatialSource implements SafeCloseable {
         // buffer 一旦入队就不能再复用，必须等 OpenAL 标记 processed 后由
         // recycleProcessedBuffers() 归还到 freeBuffers，所以这里不做 push。
 
-        int state = AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE);
-        if (state != AL10.AL_PLAYING) {
-            AL10.alSourcePlay(sourceId);
-        }
+        servicePlayback(System.nanoTime());
         everQueued = true;
         lastPacketTime = System.currentTimeMillis();
+        return true;
+    }
+
+    /** Start/restart with two frames when available; a lone frame also plays on the next tick. */
+    void servicePlayback(long now) {
+        if (closed) return;
+        if (AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING) {
+            pendingSinceNanos = 0;
+            return;
+        }
+        recycleProcessedBuffers();
+        int queued = AL10.alGetSourcei(sourceId, AL10.AL_BUFFERS_QUEUED);
+        if (queued == 0) { pendingSinceNanos = 0; return; }
+        if (pendingSinceNanos == 0) pendingSinceNanos = now;
+        if (queued >= START_FRAMES || now - pendingSinceNanos >= START_WAIT_NANOS) {
+            AL10.alSourcePlay(sourceId);
+            pendingSinceNanos = 0;
+        }
     }
 
     /**
@@ -146,6 +176,7 @@ public class SpatialSource implements SafeCloseable {
 
     /** 清空队列（玩家停止说话或离开时）。 */
     public void flush() {
+        pendingSinceNanos = 0;
         if (closed) {
             return;
         }

@@ -11,6 +11,7 @@ import com.xiaozhi.voice.protocol.packet.udp.UdpAuthAckPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpAuthPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpKeepAlivePacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpMicPacket;
+import com.xiaozhi.voice.protocol.packet.udp.UdpLoopbackPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpSoundPacket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +62,7 @@ public class VoiceServer {
     private final Authenticator authenticator;
     private final PlayerStateManager states;
     private final PlayerSource players;
+    private final java.util.function.ToIntFunction<String> groupRange;
 
     private final Map<UUID, ServerSession> sessions = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -72,6 +74,12 @@ public class VoiceServer {
 
     public VoiceServer(ConfigStore config, Authenticator authenticator,
                        PlayerStateManager states, PlayerSource players) {
+        this(config, authenticator, states, players, groupId -> 0);
+    }
+
+    public VoiceServer(ConfigStore config, Authenticator authenticator, PlayerStateManager states,
+                       PlayerSource players, java.util.function.ToIntFunction<String> groupRange) {
+        this.groupRange = groupRange;
         this.config = config;
         this.authenticator = authenticator;
         this.states = states;
@@ -197,6 +205,10 @@ public class VoiceServer {
             return;
         }
         long seq = readLong(data, 1);
+        if (seq < 0) {
+            // 最高位保留给服务端发出的包。同一会话密钥下双向 IV 必须不同。
+            return;
+        }
         byte[] cipher = java.util.Arrays.copyOfRange(data, 9, data.length);
         byte[] payload = null;
         ServerSession session = null;
@@ -223,8 +235,11 @@ public class VoiceServer {
 
         if (packet instanceof UdpMicPacket mic) {
             handleMic(session, mic);
-        } else if (packet instanceof UdpKeepAlivePacket) {
-            // touch() 已更新，无需额外动作
+        } else if (packet instanceof UdpLoopbackPacket echo) {
+            if (session.acceptSequence(echo.sequence())) sendEncrypted(session, echo);
+        } else if (packet instanceof UdpKeepAlivePacket keepAlive) {
+            // 空闲时客户端也必须收到加密回包，否则会把在线服务端当成已断线。
+            sendEncrypted(session, keepAlive);
         }
     }
 
@@ -298,6 +313,9 @@ public class VoiceServer {
         }
 
         boolean whisper = mic.whisper() || speakerState.whispering();
+        String groupId = speakerState.groupId();
+        boolean groupOnly = groupId != null || mic.groupOnly();
+        int range = groupId == null ? 0 : groupRange.applyAsInt(groupId);
 
         Collection<PlayerView> listeners = players.onlinePlayers();
         for (PlayerView listener : listeners) {
@@ -312,8 +330,7 @@ public class VoiceServer {
 
             DistanceFilter.Decision decision = DistanceFilter.decide(
                     speaker, listener, speakerState, listenerState,
-                    whisper, mic.groupOnly(),
-                    maxDistance, whisperDistance, spectatorInteraction);
+                    whisper, groupOnly, maxDistance, whisperDistance, spectatorInteraction, range);
 
             if (!decision.send()) {
                 continue;
@@ -324,8 +341,8 @@ public class VoiceServer {
                     mic.sequence(),
                     mic.opusData(),
                     decision.distance(),
-                    (float) (whisper ? Math.min(whisperDistance, maxDistance) : maxDistance),
-                    mic.groupOnly(),
+                    (float) (groupOnly ? range : whisper ? Math.min(whisperDistance, maxDistance) : maxDistance),
+                    groupOnly,
                     whisper);
 
             sendEncrypted(listenerSession, sound);
@@ -343,7 +360,8 @@ public class VoiceServer {
     }
 
     private void sendEncrypted(ServerSession session, UdpPacket packet) {
-        long seq = session.nextSendSequence();
+        // 协议已按完整 64 位序号编解码：用最高位区分方向，无需改包格式。
+        long seq = Long.MIN_VALUE | session.nextSendSequence();
         byte[] payload = UdpCodec.encode(packet);
         byte[] cipher = Crypto.encrypt(session.key(), seq, payload);
 

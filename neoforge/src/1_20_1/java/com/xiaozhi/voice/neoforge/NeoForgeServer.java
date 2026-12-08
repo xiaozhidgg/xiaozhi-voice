@@ -99,9 +99,7 @@ public final class NeoForgeServer {
     }
 
     private static void onRegisterCommands(RegisterCommandsEvent event) {
-        if (manager != null) {
-            VoiceCommand.register(event.getDispatcher(), manager);
-        }
+        VoiceCommand.registerDeferred(event.getDispatcher(), source -> source.getServer() == server ? manager : null);
     }
 
     private static void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {

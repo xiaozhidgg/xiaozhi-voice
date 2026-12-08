@@ -6,10 +6,16 @@ import com.xiaozhi.voice.audio.mic.Microphone;
 import com.xiaozhi.voice.audio.opus.LwjglOpusDecoder;
 import com.xiaozhi.voice.audio.spatial.Attenuation;
 import com.xiaozhi.voice.audio.spatial.SpatialAudioEngine;
+import com.xiaozhi.voice.audio.util.AudioUtil;
 import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
 import com.xiaozhi.voice.protocol.data.PlayerVoiceState;
+import com.xiaozhi.voice.protocol.data.VoiceGroup;
+import com.xiaozhi.voice.protocol.packet.AdminConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ConfigPacket;
 import com.xiaozhi.voice.protocol.packet.ErrorPacket;
+import com.xiaozhi.voice.protocol.packet.GroupAction;
+import com.xiaozhi.voice.protocol.packet.GroupPacket;
+import com.xiaozhi.voice.protocol.packet.GroupRangePacket;
 import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
@@ -24,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 客户端语音管理器。
@@ -48,6 +56,8 @@ public class ClientManager {
     private static final long RECONNECT_MAX_MS = 30_000L;
     /** 超过该时间未收到服务端任何包，判定连接失效。 */
     private static final long CONNECTION_TIMEOUT_MS = 10_000L;
+    /** 为 MC 握手响应及 UDP 认证分别保留一段等待时间。 */
+    private static final long HANDSHAKE_TIMEOUT_MS = 5_000L;
     /** 音频包与语音状态上报的节流（毫秒）。 */
     private static final long STATE_REPORT_INTERVAL_MS = 500L;
 
@@ -60,15 +70,41 @@ public class ClientManager {
 
     private final ClientEnvironment env;
     private final UUID playerId;
+    private final LongSupplier clock;
 
     private volatile State state = State.DISCONNECTED;
-    private VoiceClient voiceClient;
+    private volatile VoiceClient voiceClient;
+    private final ClientVoiceSettings localSettings = new ClientVoiceSettings();
+    private volatile boolean microphoneTest, microphoneMuted, hearingDisabled;
+    private volatile Monitor monitor = Monitor.NONE;
+    private volatile long monitorToken;
+    private volatile boolean loopbackSupported;
+    private volatile MicrophoneCalibration calibration;
+    private final java.util.concurrent.ArrayBlockingQueue<byte[]> localMonitor = new java.util.concurrent.ArrayBlockingQueue<>(16);
+    private OpusDecoder monitorDecoder;
+    private long monitorDeadline, echoRttMs = -1;
+    private String diagnosticReason = "waiting";
+    public enum Monitor { NONE, LOCAL, SERVER }
+    private volatile AudioUtil.PcmLevel micLevel = AudioUtil.PcmLevel.SILENT;
+    private AudioUtil.PcmLevel outputLevel = AudioUtil.PcmLevel.SILENT;
+    private volatile long micLevelAt;
+    private long outputLevelAt, lastDiagnosticsLog, audioRejected, sourcesMissing;
+    private final AtomicLong audioSent = new AtomicLong();
 
     // 服务端下发的配置
     private volatile ConfigSnapshot config;
+    private volatile boolean adminConfigSupported;
+    private volatile boolean groupInvitesSupported;
+    private volatile boolean groupRangeSupported;
+    private volatile GroupRangePacket latestGroupRange;
+    private GroupPacket incomingInvite;
+    private volatile AdminConfigPacket.Response latestAdminConfig;
+    private int adminRequestId;
 
     /** 当前所在语音群组，不在群组时为 null。 */
-    private volatile com.xiaozhi.voice.protocol.data.VoiceGroup currentGroup;
+    private volatile VoiceGroup currentGroup;
+    private volatile GroupPacket latestGroupList;
+    private volatile GroupPacket latestGroupUpdate;
 
     /**
      * 最近一次听到某玩家说话的时间戳。
@@ -102,11 +138,17 @@ public class ClientManager {
     private long lastKeepAlive;
     private long lastStateReport;
     private long nextReconnectAt;
+    private long authDeadline;
     private long reconnectDelay = RECONNECT_BASE_MS;
 
     public ClientManager(ClientEnvironment env, UUID playerId) {
+        this(env, playerId, System::currentTimeMillis);
+    }
+
+    ClientManager(ClientEnvironment env, UUID playerId, LongSupplier clock) {
         this.env = env;
         this.playerId = playerId;
+        this.clock = clock;
     }
 
     // ── 生命周期 ────────────────────────────────────────────
@@ -119,12 +161,17 @@ public class ClientManager {
     public void initialize() {
         // HUD 位置是本地偏好，进服务器时读一次
         hudPosition.load(env.configDir());
+        try { localSettings.load(env.configDir()); }
+        catch (IOException e) { LOG.warn("读取客户端语音配置失败: {}", e.toString()); }
         try {
             // 配置可能还没下发，先用线性；onConfig 到了再换成服务端指定的模型
             audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
+            audioEngine.setPlayerGain(localSettings::playbackMultiplier);
             decoder = new LwjglOpusDecoder();
             microphone = new Microphone(null);  // null = 默认设备
             recorder = new MicRecorder(microphone, this::onMicPacket);
+            recorder.setInputVolume(localSettings.microphoneVolume());
+            refreshMicMeter();
             LOG.info("客户端音频资源已初始化");
         } catch (Throwable t) {
             LOG.error("音频初始化失败，语音功能将不可用", t);
@@ -135,8 +182,25 @@ public class ClientManager {
 
     /** 玩家退服时调用。 */
     public void shutdown() {
+        setMicrophoneTest(false);
+        saveClientSettings();
         disconnectVoice();
         shutdownAudio();
+        config = null;
+        adminConfigSupported = false;
+        groupInvitesSupported = false;
+        groupRangeSupported = false;
+        loopbackSupported = false;
+        latestGroupRange = null;
+        incomingInvite = null;
+        latestAdminConfig = null;
+        currentGroup = null;
+        latestGroupList = null;
+        latestGroupUpdate = null;
+        voiceAddress = null;
+        secret = null;
+        nextReconnectAt = 0;
+        reconnectDelay = RECONNECT_BASE_MS;
         state = State.DISCONNECTED;
     }
 
@@ -179,7 +243,11 @@ public class ClientManager {
             onError(error);
         } else if (packet instanceof PlayerStatePacket state) {
             onPlayerState(state);
-        } else if (packet instanceof com.xiaozhi.voice.protocol.packet.GroupPacket group) {
+        } else if (packet instanceof AdminConfigPacket.Response response) {
+            latestAdminConfig = response;
+        } else if (packet instanceof GroupRangePacket range) {
+            if (range.action() == GroupRangePacket.Action.STATE) latestGroupRange = range;
+        } else if (packet instanceof GroupPacket group) {
             onGroup(group);
         } else {
             return false;
@@ -189,7 +257,8 @@ public class ClientManager {
 
     /** 向服务端发起语音握手。 */
     public void sendHello() {
-        env.sendToServer(com.xiaozhi.voice.protocol.packet.HelloPacket.create("0.1.0"));
+        scheduleReconnect(HANDSHAKE_TIMEOUT_MS);
+        env.sendToServer(com.xiaozhi.voice.protocol.packet.HelloPacket.create(clientVersion()));
     }
 
     /** 收到服务端握手回应。 */
@@ -201,17 +270,24 @@ public class ClientManager {
             return;
         }
 
+        adminConfigSupported = welcome.adminConfigSupported();
+        groupInvitesSupported = welcome.groupInvitesSupported();
+        groupRangeSupported = welcome.groupRangeSupported();
+        loopbackSupported = welcome.voiceLoopbackSupported();
+
         // 决定语音服务器地址
         PlayerView local = env.localPlayer();
         if (local == null) {
             return;
         }
-        String host = welcome.voiceHost();
+        String host;
+        try { host = (String) com.xiaozhi.voice.protocol.data.ConfigKey.VOICE_HOST.validate(welcome.voiceHost()); }
+        catch (IllegalArgumentException bad) { connectionFailed("无法解析语音主机：请填写域名或 IP"); return; }
         if (host.isEmpty()) {
             // 未指定则用 MC 连接的主机
             InetSocketAddress mcAddr = env.mcServerAddress();
             if (mcAddr == null) {
-                env.notifyError("无法确定语音服务器地址");
+                connectionFailed("无法解析语音主机：游戏连接地址不可用");
                 return;
             }
             host = mcAddr.getHostString();
@@ -225,8 +301,10 @@ public class ClientManager {
 
     /** 收到 UDP 认证密钥。 */
     public void onSecret(SecretPacket packet) {
-        this.secret = packet.secret();
-        tryConnect();
+        if (state != State.CONNECTING && state != State.CONNECTED) {
+            this.secret = packet.secret();
+            tryConnect();
+        }
     }
 
     /** 收到配置快照或配置更新。 */
@@ -283,7 +361,9 @@ public class ClientManager {
     }
 
     private void updateEndpoints(ConfigSnapshot cfg) {
-        String host = cfg.voiceHost();
+        String host;
+        try { host = (String) com.xiaozhi.voice.protocol.data.ConfigKey.VOICE_HOST.validate(cfg.voiceHost()); }
+        catch (IllegalArgumentException bad) { voiceAddress = null; diagnosticReason = "bad_address"; return; }
         if (host.isEmpty()) {
             InetSocketAddress mc = env.mcServerAddress();
             if (mc != null) {
@@ -315,7 +395,12 @@ public class ClientManager {
             return;
         }
 
+        if (voiceAddress.isUnresolved()) {
+            connectionFailed("无法解析语音主机：" + voiceAddress.getHostString());
+            return;
+        }
         state = State.CONNECTING;
+        authDeadline = clock.getAsLong() + HANDSHAKE_TIMEOUT_MS;
         voiceClient = new VoiceClient(playerId);
         try {
             voiceClient.connect(voiceAddress, secret);
@@ -323,8 +408,7 @@ public class ClientManager {
             secret = null;
         } catch (IOException e) {
             LOG.error("连接语音服务失败", e);
-            state = State.FAILED;
-            scheduleReconnect(RECONNECT_BASE_MS);
+            connectionFailed("无法连接语音服务");
         }
     }
 
@@ -343,8 +427,17 @@ public class ClientManager {
     }
 
     private void scheduleReconnect(long delay) {
-        reconnectDelay = Math.max(RECONNECT_BASE_MS, Math.min(reconnectDelay, RECONNECT_MAX_MS));
-        nextReconnectAt = System.currentTimeMillis() + delay;
+        nextReconnectAt = clock.getAsLong() + delay;
+    }
+
+    private void connectionFailed(String message) {
+        disconnectVoice();
+        state = State.FAILED;
+        secret = null;
+        diagnosticReason = message.contains("解析") ? "bad_address" : message.contains("认证超时") ? "udp_timeout" : "link_failed";
+        env.notifyError(message);
+        scheduleReconnect(reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
     }
 
     // ── 主线程 tick ─────────────────────────────────────────
@@ -364,10 +457,15 @@ public class ClientManager {
             return;
         }
 
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
 
         // 状态推进
         syncState(now);
+        serviceMicrophoneTools(now);
+        if (localSettings.debug() && (lastDiagnosticsLog == 0 || now - lastDiagnosticsLog >= 5_000)) {
+            lastDiagnosticsLog = now;
+            LOG.info("[VoiceDebug] {}", diagnostics());
+        }
 
         if (state != State.CONNECTED) {
             maybeReconnect(now);
@@ -406,15 +504,14 @@ public class ClientManager {
         if (vs == VoiceClient.State.CONNECTED) {
             if (state != State.CONNECTED) {
                 state = State.CONNECTED;
+                reconnectDelay = RECONNECT_BASE_MS;
+                diagnosticReason = "connected";
                 env.notifyPlayer("语音已连接");
             }
         } else if (vs == VoiceClient.State.FAILED) {
-            state = State.FAILED;
-            String reason = voiceClient.failureReason();
-            env.notifyError("语音连接失败：" + reason);
-            disconnectVoice();
-            scheduleReconnect(reconnectDelay);
-            reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+            connectionFailed("语音连接失败：" + voiceClient.failureReason());
+        } else if (vs == VoiceClient.State.AUTHENTICATING && now >= authDeadline) {
+            connectionFailed("语音认证超时");
         } else if (vs == VoiceClient.State.DISCONNECTED && state == State.CONNECTED) {
             state = State.DISCONNECTED;
             env.notifyPlayer("语音连接已断开");
@@ -423,22 +520,19 @@ public class ClientManager {
 
         // 超时检测
         if (state == State.CONNECTED
-                && voiceClient.millisSinceLastReceive() > CONNECTION_TIMEOUT_MS) {
-            env.notifyError("语音连接超时");
-            disconnectVoice();
-            state = State.FAILED;
-            scheduleReconnect(reconnectDelay);
+                && voiceClient.millisSinceLastReceive() > Math.max(CONNECTION_TIMEOUT_MS, 3 * keepAliveInterval())) {
+            connectionFailed("语音连接超时");
         }
     }
 
     private void maybeReconnect(long now) {
-        if (state == State.CONNECTED || now < nextReconnectAt) {
+        if (state == State.CONNECTING || state == State.CONNECTED || now < nextReconnectAt) {
             return;
         }
         // 需要重新申请密钥：清空 secret，让平台层重新走 MC 通道申请
         secret = null;
         state = State.DISCONNECTED;
-        env.sendToServer(com.xiaozhi.voice.protocol.packet.HelloPacket.create(clientVersion()));
+        sendHello();
     }
 
     private void playIncoming() {
@@ -453,16 +547,27 @@ public class ClientManager {
             return;
         }
         // 本地静音
-        if (Boolean.TRUE.equals(localMuted.get(sound.speakerId()))) {
+        if (hearingDisabled || Boolean.TRUE.equals(localMuted.get(sound.speakerId()))) {
             return;
         }
-        PlayerView speaker = env.playerById(sound.speakerId());
-        if (speaker == null || speaker.position() == null) {
-            return;  // 说话者不在视野内
+        PlayerView speaker = sound.fromGroup() ? null : env.playerById(sound.speakerId());
+        var position = sound.fromGroup() ? env.cameraPosition() : speaker == null ? null : speaker.position();
+        if (position == null) {
+            if (localSettings.debug()) sourcesMissing++;
+            return;
         }
         byte[] pcm = decoder.decode(sound.opusData());
         lastHeard.put(sound.speakerId(), System.currentTimeMillis());
-        audioEngine.play(sound.speakerId(), speaker.position(), pcm, sound.maxDistance());
+        boolean queued = sound.fromGroup() ? audioEngine.playGroup(sound.speakerId(), position, pcm)
+                : audioEngine.play(sound.speakerId(), position, pcm, sound.maxDistance());
+        if (localSettings.debug()) {
+            if (!queued) audioRejected++;
+            else {
+                outputLevel = AudioUtil.measurePcm(pcm, sound.fromGroup() ? audioEngine.groupGain(sound.speakerId())
+                        : audioEngine.effectiveGain(sound.speakerId(), position, sound.maxDistance()));
+                outputLevelAt = System.currentTimeMillis();
+            }
+        }
     }
 
     private void updateListener() {
@@ -498,9 +603,7 @@ public class ClientManager {
      * <p>两种模式下耳语都是独立键位，随时可切。
      */
     private void updateTalking() {
-        if (recorder == null || voiceClient == null) {
-            return;
-        }
+        if (recorder == null || voiceClient == null || microphoneTest || microphoneMuted) return;
 
         // 耳语键在两种模式下都生效
         boolean newWhisper = env.isWhisperDown();
@@ -509,9 +612,9 @@ public class ClientManager {
             reportState();
         }
 
-        ConfigSnapshot cfg = config;
-        boolean voiceActivated = cfg != null
-                && "VOICE_ACTIVITY".equalsIgnoreCase(cfg.activationMode());
+        boolean voiceActivated = "VOICE_ACTIVITY".equals(effectiveActivation());
+        recorder.setVadThresholdDb(voiceActivated ? localSettings.activationThresholdDb() : 0);
+        recorder.setPrerollEnabled(voiceActivated);
 
         if (voiceActivated) {
             // 录音常开，是否"在说话"完全由 VAD 决定
@@ -525,13 +628,10 @@ public class ClientManager {
             }
         } else {
             boolean shouldTalk = env.isPushToTalkDown();
-            if (shouldTalk && !talking) {
-                talking = true;
-                recorder.start();
-                reportState();
-            } else if (!shouldTalk && talking) {
-                talking = false;
-                recorder.stop();
+            if (shouldTalk && !recorder.isRecording()) recorder.start();
+            if (!shouldTalk && recorder.isRecording()) recorder.stop();
+            if (talking != shouldTalk) {
+                talking = shouldTalk;
                 reportState();
             }
         }
@@ -539,15 +639,192 @@ public class ClientManager {
 
     /** 麦克风编码完成后发送。 */
     private void onMicPacket(byte[] opus) {
-        if (voiceClient == null || !voiceClient.isConnected()) {
+        VoiceClient link = voiceClient;
+        if (microphoneTest) {
+            Monitor active = monitor;
+            if (active == Monitor.LOCAL) {
+                if (!localMonitor.offer(opus)) { localMonitor.poll(); localMonitor.offer(opus); }
+            } else if (active == Monitor.SERVER && !microphoneMuted && link != null && loopbackSupported) {
+                link.sendLoopback(opus, monitorToken);
+            }
             return;
         }
-        voiceClient.sendMic(opus, whispering, false);
+        if (microphoneMuted || link == null || !link.isConnected()) return;
+        link.sendMic(opus, whispering, currentGroup != null);
+        audioSent.incrementAndGet();
     }
 
     private long keepAliveInterval() {
         ConfigSnapshot cfg = config;
         return cfg == null ? 1000L : Math.max(200L, cfg.keepAlive());
+    }
+
+    public ClientVoiceSettings clientSettings() { return localSettings; }
+
+    public void setMicrophoneVolume(int percent) {
+        localSettings.setMicrophoneVolume(percent);
+        if (recorder != null) recorder.setInputVolume(localSettings.microphoneVolume());
+    }
+
+    public boolean saveClientSettings() {
+        try { localSettings.save(env.configDir()); return true; }
+        catch (IOException e) { LOG.warn("保存客户端语音配置失败: {}", e.toString()); return false; }
+    }
+
+    public String effectiveActivation() {
+        ConfigSnapshot snapshot = config;
+        return localSettings.effectiveMode(snapshot == null ? null : snapshot.activationMode());
+    }
+
+    public void setDiagnosticsEnabled(boolean enabled) {
+        if (!enabled) setMicrophoneTest(false);
+        localSettings.setDebug(enabled);
+        lastDiagnosticsLog = 0;
+        refreshMicMeter();
+        LOG.info("[VoiceDebug] {}", enabled ? "enabled (metrics only)" : "disabled");
+    }
+
+    private void refreshMicMeter() {
+        MicRecorder capture = recorder;
+        if (capture != null) capture.setInputMeter(localSettings.debug() || microphoneTest ? frame -> {
+            micLevel = AudioUtil.measurePcm(frame, 1F);
+            micLevelAt = System.currentTimeMillis();
+            var measurement = calibration;
+            if (measurement != null) measurement.record(capture.rawRmsDbfs());
+        } : null);
+    }
+
+    public boolean isMicrophoneTesting() { return microphoneTest; }
+
+    /** Diagnostic capture never sends PCM/Opus to other clients. */
+    public boolean setMicrophoneTest(boolean enabled) {
+        if (enabled == microphoneTest) return enabled;
+        if (enabled && recorder == null) return false;
+        if (enabled) {
+            microphoneTest = true;
+            recorder.discardPreroll();
+            refreshMicMeter();
+            if (talking) { talking = false; reportState(); }
+            recorder.start();
+        } else {
+            monitor = Monitor.NONE;
+            monitorToken = 0;
+            if (recorder != null) recorder.stop();
+            microphoneTest = false;
+            localMonitor.clear();
+            if (monitorDecoder != null) { monitorDecoder.close(); monitorDecoder = null; }
+            if (audioEngine != null) audioEngine.remove(playerId);
+            var measurement = calibration;
+            if (measurement != null) measurement.fail();
+            refreshMicMeter();
+            micLevelAt = 0;
+        }
+        return microphoneTest;
+    }
+
+    public Monitor monitor() { return monitor; }
+    public long echoRttMs() { return echoRttMs; }
+    public boolean canUseServerMonitor() {
+        return loopbackSupported && !microphoneMuted && voiceClient != null && voiceClient.isConnected();
+    }
+    public boolean startMonitor(Monitor mode) {
+        setMicrophoneTest(false);
+        calibration = null;
+        if (mode == Monitor.NONE || recorder == null || audioEngine == null || (mode == Monitor.SERVER && !canUseServerMonitor())) return false;
+        monitorDecoder = new LwjglOpusDecoder();
+        monitor = mode;
+        monitorToken = System.nanoTime();
+        echoRttMs = -1;
+        monitorDeadline = clock.getAsLong() + 20_000;
+        recorder.setPrerollEnabled(true);
+        return setMicrophoneTest(true);
+    }
+    public boolean startCalibration() {
+        setMicrophoneTest(false);
+        if (recorder == null) return false;
+        calibration = new MicrophoneCalibration();
+        monitorDeadline = clock.getAsLong() + 12_000;
+        return setMicrophoneTest(true);
+    }
+    public String calibrationStage() { return calibration == null ? "IDLE" : calibration.stage().name(); }
+    public int calibrationSuggestion() { return calibration == null ? 0 : calibration.suggestion(); }
+    public String diagnosticReason() {
+        if (voiceClient != null && voiceClient.isConnected()) return audioRejected > 0 ? "playback_drops" : "connected";
+        return diagnosticReason;
+    }
+    public String detectedVoiceHost() {
+        var link = voiceClient;
+        var current = link != null && link.isConnected() ? link.serverAddress() : env.mcServerAddress();
+        return current == null ? "" : current.getHostString();
+    }
+    public int detectedVoicePort() {
+        var link = voiceClient;
+        var current = link != null && link.isConnected() ? link.serverAddress() : null;
+        return current == null ? 0 : current.getPort();
+    }
+    public boolean isMicrophoneMuted() { return microphoneMuted; }
+    public boolean isHearingDisabled() { return hearingDisabled; }
+    public void toggleMicrophoneMuted() {
+        microphoneMuted = !microphoneMuted;
+        if (recorder != null) recorder.discardPreroll();
+        if (microphoneMuted) {
+            if (monitor == Monitor.SERVER) setMicrophoneTest(false);
+            if (!microphoneTest && recorder != null) recorder.stop();
+            talking = false;
+        }
+    }
+    public void toggleHearingDisabled() {
+        hearingDisabled = !hearingDisabled;
+        if (hearingDisabled && audioEngine != null) audioEngine.clearSources();
+    }
+
+    private void serviceMicrophoneTools(long now) {
+        var link = voiceClient;
+        if (link != null) link.drainLoopback(frame -> {
+            var packet = frame.packet();
+            long elapsed = frame.receivedNanos() - packet.sentNanos();
+            if (monitor == Monitor.SERVER && packet.token() == monitorToken && elapsed >= 0 && elapsed <= 2_000_000_000L) {
+                echoRttMs = elapsed / 1_000_000L;
+                playMonitor(packet.opus());
+            }
+        });
+        if (!microphoneTest) return;
+        var measurement = calibration;
+        if (((monitor != Monitor.NONE || measurement != null) && now >= monitorDeadline)
+                || monitor == Monitor.SERVER && !canUseServerMonitor()
+                || measurement != null && (measurement.stage() == MicrophoneCalibration.Stage.READY || measurement.stage() == MicrophoneCalibration.Stage.FAILED)) {
+            setMicrophoneTest(false);
+            return;
+        }
+        if (recorder != null && !recorder.isRecording()) recorder.start();
+        if (monitor == Monitor.LOCAL) {
+            byte[] opus;
+            while ((opus = localMonitor.poll()) != null) playMonitor(opus);
+        }
+        if (monitor != Monitor.NONE && state != State.CONNECTED && audioEngine != null) audioEngine.tick();
+    }
+
+    private void playMonitor(byte[] opus) {
+        if (monitorDecoder == null || audioEngine == null) return;
+        var position = env.cameraPosition();
+        if (position != null) audioEngine.playGroup(playerId, position, monitorDecoder.decode(opus));
+    }
+
+    public record Diagnostics(State state, String activation, boolean microphoneTest, int masterVolume, int microphoneVolume,
+                              int activationThresholdDb, int rawMicrophoneDbfs,
+                              AudioUtil.PcmLevel mic, AudioUtil.PcmLevel output,
+                              long txAttempts, VoiceClient.AudioStats udp, long playbackDrops,
+                              long unknownSpeakerFrames, long lastUdpReceiveMs) { }
+
+    public Diagnostics diagnostics() {
+        VoiceClient link = voiceClient;
+        long now = System.currentTimeMillis();
+        return new Diagnostics(state, effectiveActivation(), microphoneTest, localSettings.masterVolume(), localSettings.microphoneVolume(),
+                localSettings.activationThresholdDb(), now - micLevelAt < 400 && recorder != null ? recorder.rawRmsDbfs() : -96,
+                now - micLevelAt < 400 ? micLevel : AudioUtil.PcmLevel.SILENT,
+                now - outputLevelAt < 400 ? outputLevel : AudioUtil.PcmLevel.SILENT,
+                audioSent.get(), link == null ? VoiceClient.AudioStats.EMPTY : link.audioStats(),
+                audioRejected, sourcesMissing, link == null ? -1 : link.millisSinceLastReceive());
     }
 
     // ── 对外操作 ────────────────────────────────────────────
@@ -579,23 +856,79 @@ public class ClientManager {
                 new PlayerVoiceState(false, false, whispering, null)));
     }
 
-    /** 处理群组状态更新。 */
-    private void onGroup(com.xiaozhi.voice.protocol.packet.GroupPacket packet) {
-        var GROUP = com.xiaozhi.voice.protocol.packet.GroupAction.UPDATE;
-        if (packet.action() != GROUP) {
-            return;
-        }
-        var previous = this.currentGroup;
-        this.currentGroup = packet.group();
-
-        // 退出或更换群组时，把旧群组的成员提示清掉
-        if (packet.group() == null && previous != null) {
-            env.notifyPlayer("已离开群组 " + previous.name());
-        }
+    public boolean supportsAdminConfig() {
+        return adminConfigSupported && config != null;
     }
 
-    /** 当前群组，不在群组返回 null。HUD 用。 */
-    public com.xiaozhi.voice.protocol.data.VoiceGroup currentGroup() {
+    /** 客户端主线程调用；返回 0 表示对端不支持，其他值用于匹配应答。 */
+    public int requestAdminConfig(AdminConfigPacket.Action action, String key, String value) {
+        if (!supportsAdminConfig()) return 0;
+        if (adminRequestId == Integer.MAX_VALUE) adminRequestId = 0;
+        int id = ++adminRequestId;
+        env.sendToServer(new AdminConfigPacket.Request(id, action, key, value));
+        return id;
+    }
+
+    public AdminConfigPacket.Response latestAdminConfig() {
+        return latestAdminConfig;
+    }
+
+    /** 收到配置表明 Minecraft 语音通道已握手；群组操作不依赖 UDP 已连通。 */
+    public boolean groupMenuReady() {
+        return config != null;
+    }
+
+    public boolean sendGroupRequest(GroupPacket request) {
+        if (!groupMenuReady()) return false;
+        env.sendToServer(request);
+        return true;
+    }
+
+    public boolean supportsGroupInvites() { return groupInvitesSupported && groupMenuReady(); }
+    public boolean supportsGroupRange() { return groupRangeSupported && groupMenuReady(); }
+    public GroupRangePacket latestGroupRange() { return latestGroupRange; }
+    public void requestGroupRange(String id, Integer newValue) {
+        if (!supportsGroupRange()) return;
+        env.sendToServer(new GroupRangePacket(newValue == null ? GroupRangePacket.Action.READ : GroupRangePacket.Action.SET,
+                id, newValue == null ? 0 : newValue, ""));
+    }
+
+    public GroupPacket takeIncomingInvite() {
+        GroupPacket invite = incomingInvite;
+        incomingInvite = null;
+        return invite;
+    }
+
+    private void onGroup(GroupPacket packet) {
+        if (packet.action() == GroupAction.INVITE_OPEN && !packet.isError()) {
+            incomingInvite = packet;
+            return;
+        }
+        if (packet.action() == GroupAction.LIST) {
+            latestGroupList = packet;
+            return;
+        }
+        if (packet.action() == GroupAction.UPDATE && !packet.isError()) {
+            // 兼容老服务端离组时回传剩余成员群组（不包含自己）。
+            VoiceGroup group = packet.group();
+            VoiceGroup next = group != null && group.members().contains(playerId) ? group : null;
+            if (recorder != null && !java.util.Objects.equals(currentGroup == null ? null : currentGroup.id(), next == null ? null : next.id()))
+                recorder.discardPreroll();
+            currentGroup = next;
+        }
+        latestGroupUpdate = packet;
+    }
+
+    public GroupPacket latestGroupList() {
+        return latestGroupList;
+    }
+
+    public GroupPacket latestGroupUpdate() {
+        return latestGroupUpdate;
+    }
+
+    /** 当前群组，不在群组返回 null。 */
+    public VoiceGroup currentGroup() {
         return currentGroup;
     }
 
@@ -650,7 +983,7 @@ public class ClientManager {
                 group == null ? null : group.name(),
                 group == null ? 0 : group.members().size(),
                 speakers,
-                config.activationMode());
+                effectiveActivation());
     }
 
     /**

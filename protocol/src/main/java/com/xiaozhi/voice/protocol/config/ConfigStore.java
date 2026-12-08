@@ -7,8 +7,10 @@ import com.xiaozhi.voice.protocol.data.ValueKind;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -198,8 +200,38 @@ public class ConfigStore {
     }
 
     public void save(Path path) throws IOException {
-        Files.createDirectories(path.getParent());
-        Files.writeString(path, Toml.generate(values), StandardCharsets.UTF_8);
+        writeSnapshot(path, values);
+    }
+
+    /** 服务端主线程：先落盘，再更新运行值、触发监听；写盘失败保留旧值。 */
+    public boolean applySaved(Map<ConfigKey, Object> changes) throws IOException {
+        Map<ConfigKey, Object> next = asMap();
+        Map<ConfigKey, Object> updates = new EnumMap<>(ConfigKey.class);
+        changes.forEach((key, value) -> {
+            Object normalized = key.validate(value);
+            if (!normalized.equals(next.put(key, normalized))) updates.put(key, normalized);
+        });
+        if (updates.isEmpty()) return false;
+        if (filePath == null) throw new IOException("未指定配置文件路径");
+        writeSnapshot(filePath, next);
+        updates.forEach(this::set);
+        return true;
+    }
+
+    private static void writeSnapshot(Path path, Map<ConfigKey, Object> snapshot) throws IOException {
+        Path target = path.toAbsolutePath();
+        Files.createDirectories(target.getParent());
+        Path temp = Files.createTempFile(target.getParent(), "xiaozhi-voice-", ".toml.tmp");
+        try {
+            Files.writeString(temp, Toml.generate(snapshot), StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     /** 重新读文件（热重载配置文件用）。 */
@@ -222,9 +254,20 @@ public class ConfigStore {
 
     /** 生成下发给客户端的配置快照。 */
     public ConfigSnapshot toSnapshot(int protocolVersion) {
+        return toSnapshot(protocolVersion, getInt(ConfigKey.PORT));
+    }
+
+    /** 指定公网端口时只改变客户端连接目标，否则公布实际监听端口。 */
+    public int advertisedVoicePort(int activePort) {
+        int publicPort = getInt(ConfigKey.VOICE_PUBLIC_PORT);
+        return publicPort == 0 ? activePort : publicPort;
+    }
+
+    /** 不把尚未重启生效的本机监听端口告知在线客户端。 */
+    public ConfigSnapshot toSnapshot(int protocolVersion, int activePort) {
         return new ConfigSnapshot(
                 protocolVersion,
-                getInt(ConfigKey.PORT),
+                advertisedVoicePort(activePort),
                 getString(ConfigKey.VOICE_HOST),
                 getDouble(ConfigKey.MAX_VOICE_DISTANCE),
                 getDouble(ConfigKey.WHISPER_DISTANCE),

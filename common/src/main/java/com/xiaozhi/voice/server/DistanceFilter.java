@@ -55,7 +55,13 @@ public final class DistanceFilter {
             double maxDistance,
             double whisperDistance,
             boolean spectatorInteraction) {
+        return decide(speaker, listener, speakerState, listenerState, whisper, groupOnly, maxDistance,
+                whisperDistance, spectatorInteraction, 0);
+    }
 
+    public static Decision decide(PlayerView speaker, PlayerView listener, PlayerVoiceState speakerState,
+                                  PlayerVoiceState listenerState, boolean whisper, boolean groupOnly,
+                                  double maxDistance, double whisperDistance, boolean spectatorInteraction, int groupRange) {
         // 自己听自己没意义
         if (speaker.uuid().equals(listener.uuid())) {
             return Decision.no();
@@ -82,15 +88,14 @@ public final class DistanceFilter {
             return Decision.no();
         }
 
-        // 群组模式：同群组无视距离
         if (groupOnly) {
-            String sg = speakerState.groupId();
-            String lg = listenerState.groupId();
-            if (sg != null && sg.equals(lg)) {
-                return Decision.yes(0);
-            }
-            // 群组包不外发给非同组成员
-            return Decision.no();
+            String group = speakerState.groupId();
+            if (group == null || !group.equals(listenerState.groupId())) return Decision.no();
+            if (groupRange == 0) return Decision.yes(0);
+            Vec3 source = speaker.position(), target = listener.position();
+            if (source == null || target == null || !speaker.dimension().equals(listener.dimension())) return Decision.no();
+            double separation = source.distanceTo(target);
+            return separation <= groupRange ? Decision.yes(separation) : Decision.no();
         }
 
         // 距离计算：跨维度不算距离

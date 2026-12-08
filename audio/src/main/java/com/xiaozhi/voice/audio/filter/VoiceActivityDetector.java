@@ -42,6 +42,8 @@ public class VoiceActivityDetector {
     private double initialNoiseFloor = 120.0;
     /** 绝对能量下限，低于此值一律当静音（防止噪声底被拉到 0 后全员触发）。 */
     private double absoluteFloor = 60.0;
+    private volatile double manualFloor = Double.NaN;
+    private double lastRms;
 
     // ── 状态 ────────────────────────────────────────────────
 
@@ -62,6 +64,7 @@ public class VoiceActivityDetector {
      */
     public boolean process(byte[] pcm) {
         double rms = PcmStats.rms(pcm);
+        lastRms = rms;
         double zcr = PcmStats.zeroCrossingRate(pcm);
 
         boolean frameIsSpeech = isSpeechFrame(rms, zcr);
@@ -92,14 +95,20 @@ public class VoiceActivityDetector {
     }
 
     private boolean isSpeechFrame(double rms, double zcr) {
-        if (rms < absoluteFloor) {
-            return false;
-        }
-        if (rms < noiseFloor * speechThreshold) {
-            return false;
-        }
+        double minimum = manualFloor;
+        if (Double.isNaN(minimum)) minimum = Math.max(absoluteFloor, noiseFloor * speechThreshold);
+        if (rms < minimum) return false;
         // 过零率过高说明是宽带噪声（风扇、键盘），不是人声
         return zcr <= maxZeroCrossingRate;
+    }
+
+    /** 0 restores adaptive mode; negative dBFS is a fixed threshold on pre-gain PCM. */
+    public void setManualThresholdDb(int db) {
+        manualFloor = db == 0 ? Double.NaN : 32768.0 * Math.pow(10, Math.max(-60, Math.min(-12, db)) / 20.0);
+    }
+
+    public int lastRmsDbfs() {
+        return lastRms <= 0 ? -96 : (int) Math.max(-96, Math.round(20 * Math.log10(lastRms / 32768.0)));
     }
 
     /** 当前状态。 */

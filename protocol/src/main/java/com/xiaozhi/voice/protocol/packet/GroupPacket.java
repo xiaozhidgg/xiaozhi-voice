@@ -64,8 +64,38 @@ public record GroupPacket(
         return new GroupPacket(GroupAction.LIST, "", "", null, null, List.of(), "");
     }
 
+    public static GroupPacket invite(String groupId, java.util.UUID target) {
+        return new GroupPacket(GroupAction.INVITE, groupId, "", target, null, List.of(), "");
+    }
+
+    public static GroupPacket invited(String groupId, java.util.UUID target) {
+        return new GroupPacket(GroupAction.INVITE_SENT, groupId, "", target, null, List.of(), "");
+    }
+
+    public static GroupPacket openInvite(java.util.UUID token, java.util.UUID inviter, VoiceGroup group) {
+        return new GroupPacket(GroupAction.INVITE_OPEN, token.toString(), "", inviter, group, List.of(), "");
+    }
+
+    public static GroupPacket replyInvite(String token, boolean accept) {
+        return new GroupPacket(accept ? GroupAction.INVITE_ACCEPT : GroupAction.INVITE_DECLINE, token, "", null, null, List.of(), "");
+    }
+
+    public static GroupPacket kick(String groupId, java.util.UUID target) {
+        return new GroupPacket(GroupAction.KICK, groupId, "", target, null, List.of(), "");
+    }
+
+    public static GroupPacket disband(String groupId) {
+        return new GroupPacket(GroupAction.DISBAND, groupId, "", null, null, List.of(), "");
+    }
+
+    public static GroupPacket listResponse(List<VoiceGroup> groups) {
+        return new GroupPacket(GroupAction.LIST, "", "", null, null, List.copyOf(groups), "");
+    }
+
+    /** 服务端发给每位玩家自己的当前群组，null 表示不在群组。 */
     public static GroupPacket update(VoiceGroup group) {
-        return new GroupPacket(GroupAction.UPDATE, group.id(), "", null, group, List.of(), "");
+        return new GroupPacket(GroupAction.UPDATE, group == null ? "" : group.id(),
+                "", null, group, List.of(), "");
     }
 
     public static GroupPacket error(GroupAction action, String message) {

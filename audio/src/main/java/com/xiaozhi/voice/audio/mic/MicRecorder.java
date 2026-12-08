@@ -6,10 +6,12 @@ import com.xiaozhi.voice.audio.api.SafeCloseable;
 import com.xiaozhi.voice.audio.filter.MicFilterChain;
 import com.xiaozhi.voice.audio.opus.LwjglOpusEncoder;
 import com.xiaozhi.voice.audio.util.ThreadUtil;
+import com.xiaozhi.voice.audio.util.AudioUtil;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -30,6 +32,9 @@ public class MicRecorder implements SafeCloseable {
     private final Consumer<byte[]> packetConsumer;
     private final ExecutorService executor;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicLong generation = new AtomicLong();
+    private final AtomicLong prerollEpoch = new AtomicLong();
+    private volatile boolean prerollEnabled;
     private final MicFilterChain filterChain;
 
     /**
@@ -45,6 +50,10 @@ public class MicRecorder implements SafeCloseable {
 
     /** 语音状态变化回调（用于 UI 指示"正在说话"）。 */
     private volatile Consumer<Boolean> speechStateListener;
+    private volatile Consumer<byte[]> inputMeter;
+    private volatile int inputVolume = 100;
+    private volatile int vadThresholdDb;
+    private volatile int rawRmsDbfs = -96;
 
     private volatile boolean closed;
     private volatile boolean lastSpeechState;
@@ -72,34 +81,66 @@ public class MicRecorder implements SafeCloseable {
         if (closed || !running.compareAndSet(false, true)) {
             return;
         }
-        filterChain.reset();
-        executor.execute(this::loop);
+        long recording = generation.incrementAndGet();
+        executor.execute(() -> loop(recording));
     }
 
-    private void loop() {
+    private void loop(long recording) {
+        if (!isCurrent(recording)) return;
+        filterChain.reset();
         byte[] pcm = new byte[AudioFormat.FRAME_BYTES];
-        while (running.get() && !Thread.currentThread().isInterrupted()) {
+        byte[] raw = new byte[AudioFormat.FRAME_BYTES];
+        VoicePreroll preroll = new VoicePreroll();
+        long epoch = prerollEpoch.get();
+        while (isCurrent(recording) && !Thread.currentThread().isInterrupted()) {
             if (!microphone.isAvailable()) {
                 // 无设备时空转会把 CPU 吃满，这里睡一帧时长
                 ThreadUtil.sleep(AudioFormat.FRAME_MILLIS);
                 continue;
             }
             microphone.read(pcm);
+            if (!isCurrent(recording)) break;
+            long currentEpoch = prerollEpoch.get();
+            if (epoch != currentEpoch) { preroll.clear(); epoch = currentEpoch; }
+            boolean keepOnset = prerollEnabled && inputVolume > 0;
+            if (keepOnset) System.arraycopy(pcm, 0, raw, 0, pcm.length);
+            MicFilterChain.Result result = filterChain.process(pcm, vadThresholdDb);
+            if (inputMeter != null) rawRmsDbfs = filterChain.vad().lastRmsDbfs();
+            int volume = inputVolume;
+            // Apply the user's linear gain after VAD and AGC, so AGC cannot undo the slider.
+            AudioUtil.changeVolume(pcm, volume * 100);
+            Consumer<byte[]> meter = inputMeter;
+            if (meter != null) meter.accept(pcm);
+            notifySpeechState(volume > 0 && result.isSpeech());
+            if (volume == 0 || currentEpoch != prerollEpoch.get()) { preroll.clear(); continue; }
 
-            MicFilterChain.Result result = filterChain.process(pcm);
-            notifySpeechState(result.isSpeech());
-
-            // 非语音帧且不需要保持时间轴 → 直接丢弃，省编码与带宽
             if (!result.shouldSend() && !sendSilenceFrames) {
+                if (keepOnset) preroll.add(raw);
                 continue;
             }
-
-            byte[] opus = encoder.encode(pcm);
-            if (opus.length > 0 && running.get()) {
-                packetConsumer.accept(opus);
-            }
+            if (keepOnset && result.isSpeech()) preroll.drain(frame -> {
+                AudioUtil.changeVolume(frame, volume * 100);
+                sendFrame(frame, recording, currentEpoch);
+            });
+            else preroll.clear();
+            sendFrame(pcm, recording, currentEpoch);
         }
+        preroll.clear();
+        java.util.Arrays.fill(raw, (byte) 0);
     }
+
+    private boolean isCurrent(long recording) { return running.get() && generation.get() == recording; }
+
+    private void sendFrame(byte[] pcm, long recording, long epoch) {
+        if (!isCurrent(recording) || epoch != prerollEpoch.get()) return;
+        byte[] opus = encoder.encode(pcm);
+        if (opus.length > 0 && isCurrent(recording) && epoch == prerollEpoch.get()) packetConsumer.accept(opus);
+    }
+
+    public void setPrerollEnabled(boolean enabled) {
+        if (prerollEnabled != enabled) { prerollEnabled = enabled; discardPreroll(); }
+    }
+    public void discardPreroll() { prerollEpoch.incrementAndGet(); }
 
     private void notifySpeechState(boolean speech) {
         if (speech == lastSpeechState) {
@@ -116,17 +157,14 @@ public class MicRecorder implements SafeCloseable {
         }
     }
 
-    /** 停止录音，并向对端发送静音帧表示说话结束。 */
+    /** Listener drains queued frames naturally; do not block the Minecraft thread with silence. */
     public void stop() {
         if (!running.compareAndSet(true, false)) {
             return;
         }
+        generation.incrementAndGet();
+        discardPreroll();
         microphone.flush();
-        // 发送 5 帧静音，确保对端缓冲播放完毕后静音，不残留尾音
-        for (int i = 0; i < 5; i++) {
-            packetConsumer.accept(encoder.silence());
-            ThreadUtil.sleep(AudioFormat.FRAME_MILLIS);
-        }
         notifySpeechState(false);
     }
 
@@ -143,6 +181,12 @@ public class MicRecorder implements SafeCloseable {
         this.speechStateListener = listener;
         return this;
     }
+
+    public void setInputMeter(Consumer<byte[]> listener) { inputMeter = listener; }
+
+    public void setInputVolume(int volume) { inputVolume = Math.max(0, Math.min(150, volume)); }
+    public void setVadThresholdDb(int db) { vadThresholdDb = db; }
+    public int rawRmsDbfs() { return rawRmsDbfs; }
 
     /** 是否发送静音帧（默认 false，省带宽）。 */
     public MicRecorder sendSilenceFrames(boolean v) {
@@ -161,7 +205,7 @@ public class MicRecorder implements SafeCloseable {
         }
         closed = true;
         stop();
-        executor.shutdownNow();
-        encoder.close();
+        executor.execute(encoder::close);
+        executor.shutdown();
     }
 }

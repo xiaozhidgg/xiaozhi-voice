@@ -4,10 +4,11 @@
 > mod id：`xiaozhi-voice`　命令：`/xiaozhivoice`
 > 目标平台：Fabric / NeoForge / Forge × Minecraft 1.20.1 / 1.21.1（6 个构建目标）
 > 许可证：MIT（复用的第三方代码保留原许可，见 [许可证与署名](#7-许可证与署名)）
-> 仓库：https://github.com/xiaozhidgg/xiaozhi-voice（与 `vcconfig` addon 同仓库，分目录）
+> 仓库：https://github.com/xiaozhidgg/xiaozhi-voice（单项目仓库，旧的 `vcconfig` 已移除）
+> 当前开发版本：`0.4.0`　协议版本：`2`（与 0.2.0 兼容）
 
 本文档面向参与开发的人，说明整体架构、模块划分、关键协议和实现约束。
-任务拆分与进度见 [任务清单](TASKS.md)。
+任务拆分、开发过程与版本记录见 [任务清单](TASKS.md)。
 
 ---
 
@@ -31,16 +32,16 @@
 │                        服务端 (Dedicated Server)             │
 │                                                             │
 │  ┌──────────────┐   ┌──────────────┐   ┌────────────────┐  │
-│  │  ConfigStore │   │  VoiceServer │   │  ConfigGui     │  │
-│  │  配置存储     │◄──┤  UDP 语音服务 │   │  OP 配置界面    │  │
-│  │  + 热重载     │   │  认证/转发    │   │  (箱子 GUI)     │  │
+│  │  ConfigStore │   │  VoiceServer │   │  ConfigEditor  │  │
+│  │  配置存储     │◄──┤  UDP 语音服务 │   │  OP 配置菜单    │  │
+│  │  + 热重载     │   │  认证/转发    │   │ (聊天栏可点击)  │  │
 │  └──────┬───────┘   └──────┬───────┘   └───────┬────────┘  │
 │         │                  │                   │           │
 │         └──────────────────┴───────────────────┘           │
 │                            │                               │
 │                    ┌───────▼────────┐                      │
-│                    │  PacketRouter  │                      │
-│                    │  MC 通道 + UDP │                      │
+│                    │ VoiceServerMgr │                      │
+│                    │  MC 通道 + 装配 │                      │
 │                    └───────┬────────┘                      │
 └────────────────────────────┼───────────────────────────────┘
                              │
@@ -51,12 +52,14 @@
 │                         │   │                            │
 │  ┌───────────────────┐  │   │  ┌───────────────────┐     │
 │  │ MicRecorder 采集   │  │   │  │ MicRecorder 采集   │     │
-│  │ OpusEncoder 编码   │  │   │  │ OpusEncoder 编码   │     │
+│  │ VAD/AGC/门 → Opus  │  │   │  │ VAD/AGC/门 → Opus  │     │
 │  └─────────┬─────────┘  │   │  └─────────┬─────────┘     │
 │            │            │   │            │               │
 │  ┌─────────▼─────────┐  │   │  ┌─────────▼─────────┐     │
 │  │ 3D 音频播放        │  │   │  │ 3D 音频播放        │     │
-│  │ (OpenAL 空间定位)  │  │   │  │ (OpenAL 空间定位)  │     │
+│  │ (OpenAL + 衰减模型)│  │   │  │ (OpenAL + 衰减模型)│     │
+│  ├───────────────────┤  │   │  ├───────────────────┤     │
+│  │ 头像 HUD（可拖拽） │  │   │  │ 头像 HUD（可拖拽） │     │
 │  └───────────────────┘  │   │  └───────────────────┘     │
 └─────────────────────────┘   └────────────────────────────┘
 ```
@@ -76,21 +79,20 @@
 
 ### 3.0 仓库布局
 
-本项目与 `vcconfig`（SVC addon）是**同仓库的两个独立工程**：
+当前 GitHub 仓库 `xiaozhidgg/xiaozhi-voice` 只保留本项目一个 Gradle 工程。
+早期与 `vcconfig`（SVC addon）共仓库、按子目录区分 CI 的结构已清理；
+workflow 位于仓库根目录的 `.github/workflows/build-xiaozhi-voice.yml`。
 
 ```
-xiaozhi-voice/                    # GitHub: xiaozhidgg/xiaozhi-voice
-├── vcconfig/                     # 已有：Simple Voice Chat 配置管理 addon
-│   ├── settings.gradle           # 独立 Gradle 工程
-│   └── .github/workflows/        # 独立 CI（5 个目标）
-└── xiaozhi-voice/                # 本项目：自研语音 mod
-    ├── settings.gradle           # 独立 Gradle 工程
-    ├── .github/workflows/        # 独立 CI（6 个目标）
-    └── docs/
+xiaozhi-voice/                    # 仓库根目录 = Gradle 工程根目录
+├── settings.gradle
+├── build.gradle
+├── gradle.properties
+├── .github/workflows/            # 6 平台矩阵构建 + 单测 + tag 发版
+├── audio/  protocol/  common/  common-mc/
+├── fabric/  neoforge/  forge/
+└── docs/
 ```
-
-两个工程各自有独立的 `settings.gradle` 和 CI job，互不影响。
-CI 触发时用路径过滤（`paths:`）避免互相触发。
 
 ### 3.0.1 本项目内部结构
 
@@ -98,24 +100,22 @@ CI 触发时用路径过滤（`paths:`）避免互相触发。
 xiaozhi-voice/
 ├── audio/              # 音频底层（复用 + 自研，无 MC 依赖）
 │   ├── api/            # 接口定义
-│   ├── opus/           # Opus 编解码
-│   ├── mic/            # 麦克风采集
-│   ├── speaker/        # 扬声器播放
-│   ├── spatial/        # 3D 空间音频（自研）
-│   ├── denoise/        # RNNoise 降噪（P7）
-│   └── record/         # 录音（P7）
+│   ├── opus/           # LWJGL Opus 编解码
+│   ├── mic/            # 麦克风采集（MicRecorder / Microphone）
+│   ├── filter/         # VAD / AGC / 噪声门 / 串联链
+│   ├── spatial/        # OpenAL 3D 空间音频 + 衰减模型（自研）
+│   └── util/           # 字节序、PCM 统计等工具
 ├── protocol/           # 协议定义（无 MC 依赖，跨加载器共用）
-│   ├── packet/         # 包定义（编解码）
-│   └── data/           # 数据结构（配置快照、玩家状态、群组）
-├── common/             # 服务端与客户端共用逻辑
+│   ├── packet/         # 包定义（MC / UDP 编解码）
+│   └── data/           # ConfigKey / ConfigSnapshot / PlayerVoiceState / VoiceGroup
+├── common/             # 平台无关逻辑（独立编译、可单测）
 │   ├── config/         # 配置模型 + 热重载
 │   ├── server/         # UDP 服务、认证、转发、群组、距离计算
-│   ├── client/         # 客户端状态机、音频管线
-│   └── gui/            # OP 配置 GUI
-├── fabric/             # Fabric 平台适配
-├── neoforge/           # NeoForge 平台适配
-├── forge/              # Forge 平台适配
-├── geyser/             # Bedrock 接入（P9）
+│   └── client/         # 客户端状态机、HUD 数据与布局、位置持久化
+├── common-mc/          # 依赖 MC 但三 loader 共用：命令、菜单渲染、服务端管理器
+├── fabric/             # Fabric 适配（src/1_20_1、src/1_21_1 分目录，下同）
+├── neoforge/           # NeoForge 适配
+├── forge/              # Forge 适配
 └── docs/
 ```
 
@@ -127,40 +127,36 @@ xiaozhi-voice/
 
 | 类 | 职责 | 来源 |
 |---|---|---|
-| `IOpusEncoder` / `IOpusDecoder` | 编解码接口 | 复用 |
-| `PcmOpusEncoder` / `PcmOpusDecoder` | LWJGL Opus 封装 | 复用 |
-| `MicroData` / `MicroRecorder` | 麦克风采集（`javax.sound`） | 复用 |
-| `SpeakerData` / `SpeakerPlayer` | 扬声器播放（`javax.sound`） | 复用 |
-| `SpatialAudio` | **3D 空间音频（OpenAL）** | **自研** |
+| `OpusEncoder` / `OpusDecoder` | 编解码接口 | 复用（改名） |
+| `LwjglOpusEncoder` / `LwjglOpusDecoder` | LWJGL Opus 封装 | 复用（改名） |
+| `Microphone` / `MicRecorder` | 麦克风采集（`javax.sound`） | 复用（改名） |
+| `SpatialAudioEngine` / `SpatialSource` / `Attenuation` | **OpenAL 3D 空间音频** | **自研** |
+| `VoiceActivityDetector` / `AutoGainControl` / `NoiseGate` / `MicFilterChain` | 语音检测与音质处理 | 自研 |
 
-**关键约束**：`audio-client` 原实现用 `javax.sound` 的 `SourceDataLine`，只能做平面播放。
-3D 空间音频（距离衰减、方位、遮挡）必须用 OpenAL 另行实现，见 [3.6 空间音频](#36-空间音频)。
+**关键约束**：`audio-client` 原实现的 `speaker` 包用 `javax.sound` 只能平面播放，
+且设备不可用时 `SpeakerBufferPusher` 会 while 空转吃满 CPU，**本项目没有复用**。
+播放统一走自研 OpenAL 实现，见 [3.6 空间音频](#36-空间音频)。
 
-**关键接口契约**（复用部分，不可随意改动）：
+**关键接口契约**（当前代码）：
 
 ```java
-// 编码器：PCM → Opus
-public interface IOpusEncoder extends NoExceptionCloseable {
-    byte[] encode(byte[] pcm);   // 输入 960*2*2 字节 PCM（48kHz 立体声 20ms 帧）
-    byte[] silence();            // 静音包，用于结束播放
-}
+// 编码器：PCM → Opus（输入 960*2*2 字节 PCM，48kHz 立体声 20ms 帧）
+OpusEncoder.encode(byte[] pcm)      // 返回 Opus 包
+OpusEncoder.silence()               // 静音包，用于结束播放
+OpusDecoder.decode(byte[] opus)     // 返回 PCM
 
-// 解码器：Opus → PCM
-public interface IOpusDecoder extends NoExceptionCloseable {
-    byte[] decoder(byte[] opus);
-}
+// 采集：麦克风 → 滤波 → Opus → 回调发包
+new MicRecorder(Microphone microphone, Consumer<byte[]> packetConsumer)
+start() / stop() / isRecording() / isSpeechDetected()
 
-// 采集：麦克风 → PCM
-MicroData(String microName, int volume)
-    boolean isAvailable()
-    byte[] read(byte[] buffer)   // 阻塞读取
-    void setMixer(String name)   // 切换输入设备
-
-// 播放：PCM → 扬声器
-SpeakerData(String speakerName, int volume)
-    byte[] write(int id, byte[] array)   // id = 音频源 ID（每个说话者一个）
-    void flush(int id)
+// 空间音频：主线程调用
+SpatialAudioEngine.play(UUID speaker, Vec3 position, byte[] pcm, float maxDistance)
+SpatialAudioEngine.updateListener(Vec3 pos, Vec3 forward, Vec3 up)
+SpatialAudioEngine.setAttenuation(Attenuation model)
 ```
+
+`audio` 编译时引用与目标游戏一致的 LWJGL（1.20.1 用 3.3.1，1.21.1 用 3.3.3）。
+Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅额外打包 Opus Java 绑定及各系统原生库，避免重复打入核心和 OpenAL。
 
 ### 3.2 `protocol/` —— 协议层
 
@@ -169,6 +165,10 @@ SpeakerData(String speakerName, int volume)
 音频格式固定：**48kHz / 立体声 / 16-bit / 20ms 帧 / Opus 编码**。
 
 20ms 帧意味着每包 PCM 为 `960 采样 × 2 声道 × 2 字节 = 3840 字节`，Opus 压缩后约 100~300 字节。
+
+`Protocol.VERSION = 2`（0.2.0 起）。注意 `ConfigSnapshot` 的 `encode/decode`
+按字段顺序读写，**新增字段只能加在 record 末尾**，否则老客户端会整体错位。
+0.3.0 只改 HUD，协议仍是 2，与 0.2.0 可互通。
 
 ### 3.3 `common/config/` —— 配置系统
 
@@ -185,7 +185,7 @@ SpeakerData(String speakerName, int volume)
 |---|---|---|
 | **实时** | 服务端每次发包时读取，改完下一帧生效 | 最大距离、耳语距离、群组开关、权限 |
 | **需推送** | 服务端重发配置快照，客户端应用 | 编码模式、MTU、录音开关 |
-| **需重连** | 客户端重连 UDP 语音服务后生效 | 语音端口、绑定地址 |
+| **需重启** | 先保存，服务端下次启动时应用 | 语音端口、绑定地址 |
 
 ### 3.4 `common/server/` —— 服务端
 
@@ -215,22 +215,41 @@ SpeakerData(String speakerName, int volume)
 **音频管线**：
 
 ```
-麦克风 → MicroRecorder → OpusEncoder → UDP 发送
-                                        ↓
-扬声器 ← 3D 空间音频 ← OpusDecoder ← UDP 接收
+麦克风 → MicRecorder → VAD/AGC/噪声门 → OpusEncoder → UDP 发送
+                                                       ↓
+扬声器 ← OpenAL 3D 播放 ← 衰减模型 ← OpusDecoder ← UDP 接收
 ```
 
-**状态机**：`未连接 → 握手中 → 已认证 → 通话中`，支持自动重连。
+**状态机**：`DISCONNECTED → CONNECTING → CONNECTED`（失败进 `FAILED`），
+断线按 1s → 2s → … → 30s 退避重连；重连时清空一次性密钥，
+通过 MC 通道重新申请。
+
+**触发方式**（`activation_mode`，服务端下发）：
+- `PUSH_TO_TALK`（默认）：按住说话键录音，松开停止。
+- `VOICE_ACTIVITY`：录音常开，`MicRecorder` 内 VAD 判定，静音帧直接丢弃不发包。
+  耳语始终是独立键位，两种模式下都生效。
+
+**跨平台边界**：收包线程只入 `LinkedBlockingQueue`，OpenAL 调用必须在客户端主线程；
+队列满时丢弃最旧包（语音场景新数据更重要）。`ClientEnvironment` 抽象掉平台差异
+（玩家查询、按键、发包、相机、配置目录）。
+
+**HUD**（0.3.0）：`ClientManager.speakers()` 给出结构化数据
+（`SpeakerEntry(uuid, name, speaking, isSelf)`），渲染交给各平台。
+`lastHeard` 用 500ms 超时判定"正在说话"，自己的头像常驻（否则 HUD 会消失、找不到拖拽把手）。
+`HudLayout`（尺寸/命中/钳制/名字截断）与 `HudPosition`（Properties 持久化）是纯逻辑，可单测。
 
 ### 3.6 空间音频
 
-复用部分的 `SpeakerData` 只支持平面播放，3D 定位需自研：
+复用部分的 `speaker` 包只支持平面播放，3D 定位完全自研：
 
-- 用 LWJGL OpenAL 绑定（`org.lwjgl:lwjgl-openal`）
-- 每个说话者一个音频源（Source），位置随玩家坐标实时更新
+- 用 LWJGL OpenAL 绑定（`org.lwjgl:lwjgl-openal`，compileOnly）
+- 每个说话者一个 `SpatialSource`，位置随音频包刷新，空闲超时回收
 - 监听者（Listener）位置 = 本地玩家的相机位置
-- 音量衰减：线性或反比模型，按配置选择
-- 可选遮挡（方块遮挡时声音变闷）
+- `AL_ROLLOFF_FACTOR = 0`，禁用 OpenAL 自带衰减；每帧按 `Attenuation` 计算目标增益并写 `AL_GAIN`
+- 三种可选模型（服务端 `attenuation_model` 下发，客户端收到 `ConfigPacket` 立即切换）：
+  `LINEAR` 均匀下降 / `INVERSE` 近处清晰远处快降 / `THRESHOLD` 范围内全音量、超出静音。
+  另有内部 `NONE` 用于群组无视距离。
+- 遮挡/定向声源尚未实现（规划中的 P7 项）。
 
 ---
 
@@ -256,9 +275,13 @@ SpeakerData(String speakerName, int volume)
 | `AuthAckPacket` | S→C | 认证结果 |
 | `MicPacket` | C→S | 麦克风音频数据（Opus 编码） |
 | `SoundPacket` | S→C | 转发给目标玩家的音频数据 + 距离信息 |
-| `KeepAlivePacket` | 双向 | 保活 |
+| `KeepAlivePacket` | 双向 | 客户端定时发送，服务端加密回包，空闲时也能检测连接状态 |
 
-**加密**：UDP 包用 AES-CBC 加密，密钥由 `SecretPacket` 下发。
+**加密**：UDP 包用 **AES-128-GCM** 加密，密钥由 `SecretPacket` 一次性下发。
+加密包的 64 位序号参与 IV 派生；最高位由服务端发包使用，客户端发包保持为 0，将同一会话密钥的两个方向分开。
+`Crypto` 里对 JDK「同一 Cipher 实例不允许用相同 IV 加密两次」的保护做了自动重建兜底。
+
+包首字节：`0x00` = 明文（仅认证包），`0x01` = 加密（后接 seq + 密文）。
 
 ### 4.3 跨加载器互通
 
@@ -276,57 +299,138 @@ Fabric / NeoForge / Forge 三个平台用**同一份编解码实现**，天然�
 
 ### 5.1 服务端配置项
 
-| 键 | 类型 | 默认 | 生效 | 说明 |
+权威定义是 `protocol/src/main/java/com/xiaozhi/voice/protocol/data/ConfigKey.java`（18 项）：
+
+| 键 | 类型 | 默认 | 生效 | 取值范围/说明 |
 |---|---|---|---|---|
-| `port` | int | 24454 | 需重连 | UDP 语音端口 |
-| `bind_address` | string | "" | 需重连 | 绑定地址，空 = 跟随 server.properties |
-| `voice_host` | string | "" | 实时 | 客户端连接的语音地址（内网穿透用） |
-| `max_voice_distance` | double | 48 | 实时 | 最大语音距离（方块） |
-| `whisper_distance` | double | 24 | 实时 | 耳语距离 |
-| `codec` | enum | VOIP | 需推送 | Opus 编码模式 |
-| `mtu_size` | int | 1275 | 需推送 | 音频包最大字节数 |
+| `port` | int | 24454 | 重启 | UDP 语音端口，1024~65535 |
+| `bind_address` | string | "" | 重启 | 绑定地址，空 = 跟随 server.properties |
+| `voice_host` | string | "" | 实时 | 客户端连接的语音主机（不含端口）；空 = 游戏连接的主机 |
+| `voice_public_port` | int | 0 | 实时 | 对外公布的 UDP 端口；0 = 当前实际监听端口。内网穿透时填隧道对外端口，不会改变 `port` 的本地监听 |
+| `max_voice_distance` | double | 48 | 实时 | 最大语音距离（1~512 格） |
+| `whisper_distance` | double | 24 | 实时 | 耳语距离（1~256 格） |
+| `broadcast_range` | double | -1 | 实时 | 转发距离上限，<0 = 跟随最大距离 |
+| `codec` | enum | VOIP | 推送 | VOIP / AUDIO |
+| `attenuation_model` | enum | LINEAR | 推送 | LINEAR / INVERSE / THRESHOLD（0.2.0 新增） |
+| `activation_mode` | enum | PUSH_TO_TALK | 推送 | PUSH_TO_TALK / VOICE_ACTIVITY（0.2.0 新增） |
+| `mtu_size` | int | 1275 | 推送 | 音频包最大字节数，256~1400 |
 | `enable_groups` | bool | true | 实时 | 是否允许群组 |
-| `allow_recording` | bool | true | 需推送 | 是否允许客户端录音 |
-| `keep_alive` | int | 1000 | 实时 | 保活间隔（毫秒） |
+| `max_group_size` | int | 16 | 实时 | 群组人数上限，2~128 |
+| `allow_recording` | bool | true | 推送 | 是否允许客户端录音 |
+| `keep_alive` | int | 1000 | 实时 | 保活间隔（200~10000ms） |
 | `spectator_interaction` | bool | false | 实时 | 观战者能否通话 |
 | `force_voice_chat` | bool | false | 实时 | 强制安装客户端 mod |
-| `broadcast_range` | double | -1 | 实时 | 音频包广播范围，<0 = 跟随最大距离 |
+| `allow_pings` | bool | true | 实时 | 是否允许语音标记位置 |
+
+"生效"列对应 `ApplyMode`：
+- **LIVE（实时）**：服务端每次发包现读，改完下一帧生效，不推送。
+- **PUSH（推送）**：服务端广播 `ConfigPacket`，客户端立即应用；衰减模型切换不重连，
+  编码模式变化会重建解码器。
+- **RESTART（重启）**：仅写盘，下次启动生效。
+
+TOML 解析容错优先：非法行跳过而不是报错，避免手改配置写错一个字符就起不来服务端。
 
 ### 5.2 配置推送流程
 
 ```
-OP 在 GUI 改配置
+OP 在 GUI 或命令中改配置
       ↓
-ConfigStore.set(key, value)  → 写入 TOML 文件 + 更新内存
+AdminConfigService → ConfigStore.applySaved(...) → 先写 TOML，成功后更新内存
       ↓
 ConfigChangeEvent 触发
       ↓
    ┌──┴────────────────────────┐
    │  实时项：什么都不做         │  服务端下次发包即读取新值
    │  需推送项：广播 ConfigPacket │  所有在线玩家收到并应用
-   │  需重连项：广播重连指令     │  客户端重连 UDP
+   │  需重启项：仅保存           │  下次启动后生效
    └──┬────────────────────────┘
       ↓
 客户端应用新配置（无需退服）
 ```
 
-### 5.3 OP 配置 GUI
+### 5.3 OP 配置菜单
 
-**实现方式**：服务端箱子 GUI（自定义 `Container` 拦截点击），
-**不注册 MenuType、不用 mixin**，客户端零改动。
+**原生配置页**：在 **G → 服务端配置** 打开。支持查看和编辑同一套配置项，保存单项或恢复该项默认值。
+客户端通过 MC 通道的 `AdminConfigPacket` 读写；服务端每次校验 OP 权限，失败时不返回配置表。
+`WelcomePacket` 末尾的可选能力位用于隐藏旧服不支持的入口，旧版语音协议仍可互通。
 
-**交互设计**：每个配置项占一行 9 格，把增减按钮做成独立格子。
+**保留的命令入口**：`/xiaozhivoice` 打开聊天栏可点击菜单，而不是箱子 GUI。
+
+| 箱子 GUI（原计划） | 聊天栏菜单（实际） |
+|---|---|
+| 6 个目标都要注册 MenuType | 零注册 |
+| 1.20.5 起 `ItemStack` 改为 DataComponents，三平台写法全不同 | 只用 `Component` + `ClickEvent`，跨版本稳定 |
+| 要写 `AbstractContainerScreen` 子类 | 不需要渲染代码 |
+
+代码分层：`common/ConfigEditor` 构建菜单数据（可单测），
+`common-mc/ConfigMenuRenderer` 负责渲染；帮助命令 `VoiceCommand` 同样放在 `common-mc`。
+OP 权限用 Brigadier 内建 `requires(s -> s.hasPermission(2))` 校验。
+
+**交互设计**：每个配置项一行，点 `[+]/[-]` 步进，点数值用 `set` 命令精确输入；
+按生效方式分组着色（绿=实时、黄=需推送、红=需重启）。字符串项
+（`voice_host`、`bind_address`）只能用命令：
 
 ```
-[图标+名称+当前值] [-10] [-1] [+1] [+10] [重置] [ ] [ ] [ ]
+/xiaozhivoice
+/xiaozhivoice set <key> <value>
+/xiaozhivoice reset <key> / resetall / push / status
 ```
 
-**为什么不靠鼠标左右键区分增减**：服务端拦截容器点击时拿不到可靠的按键信息
-（原版容器对左右键都传 `button=0`），所以把每个动作做成独立格子，
-点哪个格子就是哪个动作。
+### 5.4 按键绑定
 
-**字符串项**（`voice_host`、`bind_address`）用命令输入：
-`/xiaozhivoice set <key> <值>`。告示牌输入需 mixin 拦截回包，为保持零 mixin 而放弃。
+说话 / 耳语用 **MC 原生 `KeyMapping`**，不再直查 GLFW 键码：
+`key.xiaozhi_voice.push_to_talk`（默认 V）、`key.xiaozhi_voice.whisper`（默认左 Alt）、
+`key.xiaozhi_voice.groups`（默认 G，打开语音群组）。
+玩家在「选项 → 控制 → 小志语音」里改，MC 自己写进 `options.txt`。
+
+按 **G → 客户端设置** 可切换激活模式、调整总音量和在线玩家音量。音量设定为 0–150%，默认 100%，单人音量按 UUID 保存，和总音量相乘。激活方式默认跟随服务端，也可只在本机覆盖。设置与 HUD 共同写入客户端实例下的 `config/xiaozhi-voice-client.properties`，服务端配置不变。
+
+调试页可显示输入与播放电平、UDP 保活 RTT、发送尝试、接收队列与播放丢弃。启用后每 5 秒向客户端日志写一行 `[VoiceDebug]`，只记录状态和计数，不保存音频；麦克风测试只在本机采样，不发送语音。
+
+注册方式按平台：Fabric 用 `KeyBindingHelper.registerKeyBinding`，
+Forge / NeoForge 用 `RegisterKeyMappingsEvent.register`。
+`ClientEnvironment.isPushToTalkDown()` / `isWhisperDown()` 屏蔽了这些差异，
+`common` 只看到布尔值。Fabric 需显式依赖 `fabric-key-binding-api-v1`。
+
+### 5.5 语音群组界面
+
+六个客户端适配层注册同一个 Minecraft 原生快捷键，并在客户端 tick 结束时打开
+`VoiceGroupScreen`（`common-mc` 的客户端代码）。群组操作不注册聊天指令；界面通过 MC 通道
+发送现有 `GroupPacket`，协议版本和包格式保持不变。`LIST` 返回公开群组；
+`UPDATE` 只给接收者返回自己的群组，空群组表示已离开。群主权限由服务端校验，
+踢人、解散、成员离开或退服都会同步相关玩家的成员表和语音转发状态。
+
+### 5.6 头像 HUD（0.3.0）
+
+**平台事件差异**：
+
+| 平台 / 版本 | HUD 入口 |
+|---|---|
+| Fabric 1.20.1 / 1.21.1 | `HudRenderCallback.EVENT` |
+| Forge / NeoForge 1.20.1 | `RenderGuiEvent.Post` |
+| Forge 1.21.1 | `AddGuiOverlayLayersEvent` + `LayeredDraw` |
+| NeoForge 1.21.1 | `RegisterGuiLayersEvent` |
+
+1.20.5 起 Mojang 改成分层渲染，`RenderGuiEvent` 在 Forge 1.21 已被移除；
+NeoForge 的事件名和 Forge 也不同，不能互相推断，必须分别编译验证。
+
+**绘制要点**：
+- 皮肤纹理：1.20.1 用 `AbstractClientPlayer.getSkinTextureLocation()`，
+  1.21.1 用 `getSkin().texture()`（`PlayerSkin` record）
+- 两次 `blit`：脸部 UV `(8,8)` + 帽子层 UV `(40,8)`，16×16
+- 说话中画绿色描边 `0xFF55FF55`；自己未说话时画半透明白描边 `0x60FFFFFF`
+- 名字取 `PlayerView.name()`（MC 玩家显示名），超过 12 字符截断；
+  是否显示由客户端 Properties 的 `hud.showNames` 决定，暂无游戏内开关
+
+**拖拽与持久化**：
+`HudLayout` 负责命中测试、屏幕钳制、名字截断（纯函数，单测覆盖）；
+`HudPosition` 记录按下时的鼠标偏移避免"跳一下"，松手或界面打开时保存。
+文件位置 `config/xiaozhi-voice-client.properties`，键 `hud.x` / `hud.y` / `hud.showNames`，
+只在 dirty 时写盘。`ClientEnvironment.configDir()` 由六个平台各自提供目录
+（NeoForge 1.21.1 的 `FMLPaths` 在 `net.neoforged.fml.loading` 包下）。
+
+**踩过的坑**：`level.getPlayerByUUID()` 返回 `Player`，
+必须 `instanceof AbstractClientPlayer` 才能拿皮肤纹理，否则编译/运行都不对。
 
 ---
 
@@ -334,39 +438,47 @@ ConfigChangeEvent 触发
 
 ### 6.1 工具链
 
-| 组件 | 版本 | 说明 |
-|---|---|---|
-| JDK | 17（1.20.1）/ 21（1.21.1） | 编译目标 |
-| Gradle | 9.8.0 | Loom 1.19.x 要求 ≥9.8 |
-| Fabric Loom | 1.19.x | Fabric 构建 |
-| ModDevGradle | 2.0.x | NeoForge 构建 |
-| ForgeGradle | 6.x | Forge 构建（**不支持 Gradle 9**） |
+| 组合 | Gradle | 运行 JVM | 编译目标 |
+|---|---|---|---|
+| Fabric 1.21.1 / 1.20.1 | 9.8.0 | 25 | 21 / 17 |
+| NeoForge 1.21.1 | 9.8.0 | 25 | 21 |
+| NeoForge 1.20.1 | 8.10.2（ForgeGradle） | 17 | 17 |
+| Forge 1.21.1 | 8.10.2 | 21 | 21 |
+| Forge 1.20.1 | 8.10.2 | 17 | 17 |
 
-**工具链冲突**：Fabric Loom 要求 Gradle ≥9.8，而 ForgeGradle 不支持 Gradle 9。
-两者无法共存于同一次构建，因此：
-- Fabric / NeoForge 用 Gradle 9.8 + JVM 25 运行守护进程
-- Forge 用 Gradle 8.10.2 + JVM 17/21
-- `settings.gradle` 用 `-Pskip` 只包含本次构建的模块
+**工具链冲突**：Fabric Loom 要求 Gradle ≥9.8 且守护进程跑 JVM 25，
+ForgeGradle 不支持 Gradle 9。两者无法在同一次构建中共存，因此：
+- CI 用矩阵给每个组合单独指定 Gradle / JVM / `-Ptoolchain`
+- `settings.gradle` 用 `-Pskip` 只加载本次需要的 loader 模块
+- 仓库不带 wrapper jar，CI 用 `gradle/actions/setup-gradle` 安装 Gradle
+
+**NeoForge 1.20.1 特殊性**：包名仍是 `net.minecraftforge`（1.20.2 才改 `net.neoforged`），
+用 `net.neoforged:forge:1.20.1-47.1.106` + ForgeGradle 6.0 构建；
+入口类与 `META-INF/mods.toml` 按版本互斥打包。
 
 ### 6.2 构建命令
 
 ```bash
 # 1.21.1
-gradle :fabric:build   -Pmc=1.21.1 -Ploader=fabric   -Pskip=forge,neoforge
-gradle :neoforge:build -Pmc=1.21.1 -Ploader=neoforge -Pskip=fabric,forge
-gradle :forge:build    -Pmc=1.21.1 -Ploader=forge    -Pskip=fabric,neoforge
+gradle :fabric:build   -Pmc=1.21.1 -Ploader=fabric   -Ptoolchain=21 -Pskip=forge,neoforge
+gradle :neoforge:build -Pmc=1.21.1 -Ploader=neoforge -Ptoolchain=21 -Pskip=fabric,forge
+gradle :forge:build    -Pmc=1.21.1 -Ploader=forge    -Ptoolchain=21 -Pskip=fabric,neoforge
 
 # 1.20.1
-gradle :fabric:build   -Pmc=1.20.1 -Ploader=fabric   -Pskip=forge,neoforge
-gradle :neoforge:build -Pmc=1.20.1 -Ploader=neoforge -Pskip=fabric,forge
-gradle :forge:build    -Pmc=1.20.1 -Ploader=forge    -Pskip=fabric,neoforge
+gradle :fabric:build   -Pmc=1.20.1 -Ploader=fabric   -Ptoolchain=17 -Pskip=forge,neoforge
+gradle :neoforge:build -Pmc=1.20.1 -Ploader=neoforge -Ptoolchain=17 -Pskip=fabric,forge
+gradle :forge:build    -Pmc=1.20.1 -Ploader=forge    -Ptoolchain=17 -Pskip=fabric,neoforge
+
+# 纯 Java 模块单测（353 个用例）
+gradle :audio:test :protocol:test :common:test -Pskip=fabric,forge,neoforge
 ```
 
-CI 用 GitHub Actions 矩阵编译 6 个目标，产物上传为 Artifacts。
-
-> ⚠️ **1.20.1 的 NeoForge**：ModDevGradle 2.x 主要针对 1.20.2+，
-> 1.20.1 可能需要用 ForgeGradle 的 NeoForge 变体或降级 ModDevGradle 版本。
-> P0 阶段验证时若失败，降级为 5 个目标（1.20.1 只做 Fabric / Forge）。
+各 loader 的 `jar` 任务显式把 `protocol` / `audio` / `common` 的 class 打进产物
+（`from(project(':protocol').sourceSets.main.output)` 等），
+否则 CI 能编译但装上会 `NoClassDefFoundError`。
+CI 解压 jar 校验 `McCodec` / `VoiceServer` / `DistanceFilter` / `ClientManager` /
+`VoiceServerManager` 等关键类必须存在。产物命名：
+`xiaozhi-voice-{loader}-{mcVersion}-{mod_version}.jar`。
 
 ### 6.3 settings.gradle 读参数的正确方式
 
@@ -381,6 +493,22 @@ def skip = providers.gradleProperty('skip').getOrElse('')
 
 `maven.neoforged.net` 在部分网络环境不可达（502），
 `settings.gradle` 已配置 `maven.creeperhost.net` 镜像兜底。
+本机 `git push` 若走系统代理返回 502，用
+`env -u HTTP_PROXY -u HTTPS_PROXY git push` 绕过。
+
+### 6.5 发布流程
+
+1. 改 `gradle.properties` 的 `mod_version`；协议不兼容时才改 `Protocol.VERSION`
+2. 确认 CI 的 build/test 全绿
+3. 打 tag 并推送：`git tag v0.3.0 && git push origin v0.3.0`
+4. workflow 的 `release` job（条件 `refs/tags/v*`）下载 6 个 artifact，
+   用 `softprops/action-gh-release` 创建 Release 并附上全部 jar
+
+**关键坑**：只写 `push.branches` 时 tag push 不会触发 workflow，
+必须在 `on.push` 里显式加 `tags: ['v*']`。
+
+已有 Release：`v0.1.0`（首版）、`v0.1.1`（按键可配置）、
+`v0.2.0`（衰减模型 / 语音激活 / HUD）、`v0.3.0`（头像 HUD）。
 
 ---
 
@@ -402,10 +530,11 @@ Apache-2.0 允许闭源再分发，也允许你的代码使用不同许可证。
 
 | 库 | 许可证 | 用途 |
 |---|---|---|
-| `org.lwjgl:lwjgl-opus` | BSD-3-Clause | Opus 编解码绑定 |
-| `org.lwjgl:lwjgl-openal` | BSD-3-Clause | 3D 空间音频 |
-| `de.maxhenkel.opus4j` | 待确认 | Opus 纯 Java 实现（备选） |
-| `de.maxhenkel.rnnoise4j` | 待确认 | RNNoise 降噪（第三阶段） |
+| `org.lwjgl:lwjgl-opus` | BSD-3-Clause | Opus 编解码绑定与原生库（随最终 Mod JAR 打包） |
+| `org.lwjgl:lwjgl-openal` | BSD-3-Clause | 3D 空间音频（compileOnly） |
+
+未引入 RNNoise / opus4j 等额外 native 依赖：VAD / AGC / 噪声门是纯 Java 实现，
+避免三平台 × 两版本的 native 打包与加载负担。
 
 ### 7.3 本项目许可证
 
@@ -437,8 +566,12 @@ Apache-2.0 与 MIT 兼容：MIT 代码可以包含 Apache-2.0 代码，
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| UDP 端口需额外放行 | 服务器防火墙/云安全组需开 UDP 端口 | 文档说明，端口可配置 |
+| UDP 端口需额外放行 | 服务器防火墙/云安全组需开 UDP 端口 | README 说明，端口可配置 |
 | NAT 穿透问题 | 内网穿透场景下客户端可能连不上 | 提供 `voice_host` 配置项 |
 | IPv6 兼容性 | 部分环境 IPv6 下 UDP 不通 | 默认绑定 IPv4，可配置 |
-| `javax.sound` 设备兼容性 | 少数声卡驱动异常 | 提供设备选择界面 + Java/OpenAL 双后端 |
-| 跨版本协议兼容 | 客户端与服务端版本不匹配 | `HelloPacket` 握手校验，版本不兼容时提示 |
+| `javax.sound` 设备兼容性 | 少数声卡驱动异常 | 音频初始化失败只禁用语音，不影响游戏 |
+| 跨版本协议兼容 | 客户端与服务端协议版本不匹配 | `HelloPacket` + `WelcomePacket` 校验 `Protocol.VERSION`，不兼容时提示 |
+| 配置字段顺序变动 | 老客户端解析新快照会整体错位 | 新字段只能追加在 `ConfigSnapshot` record 末尾 |
+| 未做真实联机试听 | 逻辑与端到端单测通过，但未在多玩家实战环境验证音质 | 0.3.0 仍标记为"逻辑完备、待实战验证" |
+| HUD 名字开关无游戏内入口 | 目前只能改客户端 Properties 文件 | `config/xiaozhi-voice-client.properties` 的 `hud.showNames=false`，后续可加设置项 |
+| HUD 只显示说过话的人 | 客户端不知道"附近但没说话"的玩家 | 自己常驻；要显示全部玩家需服务端下发列表，属于更大改动 |

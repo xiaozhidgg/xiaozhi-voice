@@ -1,6 +1,7 @@
 package com.xiaozhi.voice.server;
 
 import com.xiaozhi.voice.protocol.data.VoiceGroup;
+import com.xiaozhi.voice.protocol.packet.GroupRangePacket;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntSupplier;
 
 /**
  * 语音群组管理。
@@ -36,14 +38,18 @@ public class GroupManager {
     private final Map<UUID, String> playerGroup = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
-    private final int maxGroupSize;
+    private final IntSupplier maxGroupSize;
 
     public GroupManager(int maxGroupSize) {
-        this.maxGroupSize = Math.max(2, maxGroupSize);
+        this(() -> maxGroupSize);
+    }
+
+    public GroupManager(IntSupplier maxGroupSize) {
+        this.maxGroupSize = maxGroupSize;
     }
 
     /** 内部条目：群组数据 + 密码哈希。 */
-    private record GroupEntry(VoiceGroup group, byte[] passwordHash) {
+    private record GroupEntry(VoiceGroup group, byte[] passwordHash, int range) {
     }
 
     /**
@@ -92,7 +98,7 @@ public class GroupManager {
                 List.of(owner),
                 open);
 
-        groups.put(id, new GroupEntry(group, hash(password)));
+        groups.put(id, new GroupEntry(group, hash(password), GroupRangePacket.UNLIMITED));
         playerGroup.put(owner, id);
 
         return Result.ok("已创建群组 " + cleanName + "（ID: " + id + "）", group);
@@ -101,6 +107,14 @@ public class GroupManager {
     // ── 加入 / 离开 ─────────────────────────────────────────
 
     public synchronized Result join(UUID player, String groupId, String password) {
+        return join(player, groupId, password, false);
+    }
+
+    synchronized Result joinInvited(UUID player, String groupId) {
+        return join(player, groupId, "", true);
+    }
+
+    private Result join(UUID player, String groupId, String password, boolean invited) {
         if (playerGroup.containsKey(player)) {
             return Result.fail("你已在群组中，请先离开");
         }
@@ -110,10 +124,11 @@ public class GroupManager {
         }
 
         VoiceGroup group = entry.group();
-        if (group.members().size() >= maxGroupSize) {
-            return Result.fail("群组已满（上限 " + maxGroupSize + " 人）");
+        int limit = Math.max(2, maxGroupSize.getAsInt());
+        if (group.members().size() >= limit) {
+            return Result.fail("群组已满（上限 " + limit + " 人）");
         }
-        if (group.passwordProtected() && !verify(password, entry.passwordHash())) {
+        if (!invited && group.passwordProtected() && !verify(password, entry.passwordHash())) {
             return Result.fail("密码错误");
         }
 
@@ -121,7 +136,7 @@ public class GroupManager {
         members.add(player);
         VoiceGroup updated = withMembers(group, members);
 
-        groups.put(group.id(), new GroupEntry(updated, entry.passwordHash()));
+        groups.put(group.id(), new GroupEntry(updated, entry.passwordHash(), entry.range()));
         playerGroup.put(player, group.id());
 
         return Result.ok("已加入群组 " + group.name(), updated);
@@ -155,7 +170,7 @@ public class GroupManager {
                 group.id(), group.name(), newOwner, group.passwordProtected(),
                 List.copyOf(members), group.open());
 
-        groups.put(groupId, new GroupEntry(updated, entry.passwordHash()));
+        groups.put(groupId, new GroupEntry(updated, entry.passwordHash(), entry.range()));
         return Result.ok("已离开群组 " + group.name(), updated);
     }
 
@@ -183,7 +198,7 @@ public class GroupManager {
         playerGroup.remove(target);
 
         VoiceGroup updated = withMembers(group, members);
-        groups.put(groupId, new GroupEntry(updated, entry.passwordHash()));
+        groups.put(groupId, new GroupEntry(updated, entry.passwordHash(), entry.range()));
         return Result.ok("已踢出玩家", updated);
     }
 
@@ -204,7 +219,7 @@ public class GroupManager {
         VoiceGroup updated = new VoiceGroup(
                 group.id(), group.name(), newOwner, group.passwordProtected(),
                 group.members(), group.open());
-        groups.put(groupId, new GroupEntry(updated, entry.passwordHash()));
+        groups.put(groupId, new GroupEntry(updated, entry.passwordHash(), entry.range()));
         return Result.ok("已转让群主", updated);
     }
 
@@ -220,11 +235,23 @@ public class GroupManager {
         for (UUID m : entry.group().members()) {
             playerGroup.remove(m);
         }
-        groups.remove(groupId);
+        groups.remove(entry.group().id());
         return Result.ok("已解散群组 " + entry.group().name(), null);
     }
 
     // ── 查询 ────────────────────────────────────────────────
+
+    public int range(String groupId) {
+        GroupEntry entry = groups.get(normalizeId(groupId));
+        return entry == null ? GroupRangePacket.UNLIMITED : entry.range();
+    }
+
+    public synchronized boolean setRange(UUID requester, String groupId, int distance) {
+        GroupEntry entry = groups.get(normalizeId(groupId));
+        if (entry == null || !entry.group().owner().equals(requester) || !GroupRangePacket.valid(distance)) return false;
+        groups.put(entry.group().id(), new GroupEntry(entry.group(), entry.passwordHash(), distance));
+        return true;
+    }
 
     /** 玩家所在群组，不在群组返回 null。 */
     public VoiceGroup groupOf(UUID player) {

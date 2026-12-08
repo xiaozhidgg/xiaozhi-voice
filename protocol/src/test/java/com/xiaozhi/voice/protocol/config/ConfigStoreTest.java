@@ -231,12 +231,23 @@ class ConfigStoreTest {
     @Test
     void quotedStringPreservesSpaces() throws IOException {
         Path file = tempDir.resolve("config.toml");
-        Files.writeString(file, "voice_host = \"my host.com\"\n", StandardCharsets.UTF_8);
+        Files.writeString(file, "bind_address = \"my host.com\"\n", StandardCharsets.UTF_8);
 
         ConfigStore store = new ConfigStore();
         store.load(file);
 
-        assertEquals("my host.com", store.getString(ConfigKey.VOICE_HOST));
+        assertEquals("my host.com", store.getString(ConfigKey.BIND_ADDRESS));
+    }
+
+    @Test
+    void voiceHostRejectsBarePortsButAcceptsIpv4AndIpv6() {
+        var store = new ConfigStore();
+        assertThrows(IllegalArgumentException.class, () -> store.set(ConfigKey.VOICE_HOST, "63102"));
+        assertThrows(IllegalArgumentException.class, () -> store.set(ConfigKey.VOICE_HOST, "srv.example:63102"));
+        store.set(ConfigKey.VOICE_HOST, "192.168.1.123");
+        assertEquals("192.168.1.123", store.getString(ConfigKey.VOICE_HOST));
+        store.set(ConfigKey.VOICE_HOST, "2606:4700::1111");
+        assertEquals("2606:4700::1111", store.getString(ConfigKey.VOICE_HOST));
     }
 
     @Test
@@ -267,6 +278,24 @@ class ConfigStoreTest {
         assertEquals("AUDIO", snap.codec());
         assertFalse(snap.enableGroups());
         assertEquals(24454, snap.voicePort());
+    }
+
+    @Test
+    void publicVoiceEndpointDoesNotChangeListenerOrWireFormat() {
+        ConfigStore store = new ConfigStore();
+        store.set(ConfigKey.PORT, 63102);
+        assertEquals(63102, store.advertisedVoicePort(63102));
+        store.set(ConfigKey.PORT, 63103); // 已保存但还未重启。
+        assertEquals(63102, store.toSnapshot(2, 63102).voicePort());
+        store.set(ConfigKey.VOICE_HOST, "voice.example.com");
+        store.set(ConfigKey.VOICE_PUBLIC_PORT, 39260);
+        ConfigSnapshot snapshot = store.toSnapshot(2, 63102);
+        assertEquals(39260, store.advertisedVoicePort(63102));
+        assertEquals(39260, snapshot.voicePort());
+        assertEquals("voice.example.com", snapshot.voiceHost());
+        assertEquals(63103, store.getInt(ConfigKey.PORT));
+        store.set(ConfigKey.VOICE_PUBLIC_PORT, 0);
+        assertEquals(63102, store.toSnapshot(2, 63102).voicePort());
     }
 
     @Test

@@ -13,20 +13,20 @@
 | **mod id** | `xiaozhi-voice` |
 | **命令** | `/xiaozhivoice` |
 | **许可证** | MIT |
-| **仓库** | 复用 `xiaozhidgg/xiaozhi-voice`（与 vcconfig addon 同仓库，分目录） |
+| **仓库** | `xiaozhidgg/xiaozhi-voice`，已清理为只保留本项目（旧 `vcconfig` 已删除） |
 | **构建目标** | 6 个：1.21.1 × Fabric/NeoForge/Forge，1.20.1 × Fabric/NeoForge/Forge |
 | **Bedrock 支持** | 后续再加（不在 P0~P8 范围） |
+| **当前版本** | `0.3.0`；协议版本 `2`（0.2.0 起，0.3.0 兼容） |
 
-仓库目录结构：
+仓库目录结构（仓库根目录即 Gradle 工程根目录）：
 
 ```
 xiaozhi-voice/
-├── vcconfig/           # 已有：SVC addon（独立项目）
-├── xiaozhi-voice/      # 本项目：自研语音 mod
-│   ├── docs/
-│   ├── audio/  protocol/  common/
-│   └── fabric/  neoforge/  forge/
-└── .github/workflows/
+├── audio/  protocol/  common/  common-mc/
+├── fabric/  neoforge/  forge/     # 各含 src/1_20_1、src/1_21_1
+├── docs/
+├── .github/workflows/build-xiaozhi-voice.yml
+└── README.md
 ```
 
 ---
@@ -56,9 +56,9 @@ xiaozhi-voice/
 
 **目标**：六个平台目标能编译出空 jar，CI 跑通。
 
-**注意**：本项目位于 `xiaozhi-voice/xiaozhi-voice/` 子目录，
-与同仓库的 `vcconfig/`（SVC addon）是两个独立 Gradle 工程，
-各自有独立的 `settings.gradle` 与 CI job。
+**注意**：P0 时本项目与 `vcconfig/` 共仓库、位于子目录；
+后来仓库清理为只保留本项目，workflow 移到根目录，
+`build-xiaozhi-voice.yml` 直接以仓库根目录为工作目录。
 
 | # | 任务 | 交付物 | 依赖 |
 |---|---|---|---|
@@ -76,7 +76,8 @@ xiaozhi-voice/
 
 **P0 阶段新发现（已写入本节）**：
 - **GitHub 只识别仓库根目录的 `.github/workflows/`**，放在子目录不会被识别。
-  两个工程的工作流都必须放根目录，用 `paths:` 过滤 + `working-directory` 区分。
+  P0 时两个工程共仓库，靠 `paths:` 过滤 + `working-directory` 区分；
+  仓库清理后只剩一个工作流，无需再过滤。
 - **NeoForge 1.20.1 的包名是 `net.minecraftforge`**，不是 `net.neoforged`
   （NeoForge 1.20.1 从 Forge 分叉，1.20.2 才改包名）。
   需要两个互斥的入口类，构建脚本按版本 `exclude` 另一个。
@@ -119,7 +120,7 @@ xiaozhi-voice/
 | # | 任务 | 交付物 | 说明 |
 |---|---|---|---|
 | P1-6 | OpenAL 3D 空间音频 | `audio/spatial/` | **复用部分只支持平面播放，3D 必须自研** |
-| P1-7 | 音量衰减模型 | `audio/spatial/Attenuation.java` | 线性 / 反比可选 |
+| P1-7 | 音量衰减模型 | `audio/spatial/Attenuation.java` | 线性 / 反比；0.2.0 又加了阈值模型 THRESHOLD |
 | P1-8 | 音频源管理 | `audio/spatial/SourceManager.java` | 每个说话者一个 Source，位置实时更新 |
 | P1-9 | 监听者同步 | `audio/spatial/Listener.java` | 跟随本地玩家相机 |
 | P1-10 | 单元测试 | `audio/src/test/` | 编解码往返、设备枚举（无设备时跳过） |
@@ -171,7 +172,7 @@ xiaozhi-voice/
 - `McCodec` / `UdpCodec` — 两个通道的包分发
 - MC 包 7 个：Hello / Welcome / Config / Secret / PlayerState / Group / Error
 - UDP 包 5 个：Auth / AuthAck / Mic / Sound / KeepAlive
-- `ConfigKey` — 14 项配置的元数据（类型、范围、生效方式、中文名、说明）
+- `ConfigKey` — 17 项配置的元数据（类型、范围、生效方式、中文名、说明；0.2.0 新增 `attenuation_model`、`activation_mode`）
 - `ConfigStore` — 热重载核心；值存 `ConcurrentHashMap`，读取方每次都现读不缓存
 - `Toml` — 极简 TOML 读写（只支持扁平 key = value，容错跳过非法行）
 
@@ -197,7 +198,7 @@ xiaozhi-voice/
 | P3-3 | 麦克风包接收与转发 | `common/server/PacketRouter.java` | P3-2 |
 | P3-4 | 距离计算与过滤 | `common/server/DistanceCalc.java` | P3-3, P2-6 |
 | P3-5 | 耳语处理 | `common/server/PacketRouter.java` | P3-4 |
-| P3-6 | 音频包加密（AES-CBC） | `common/server/Crypto.java` | P3-1 |
+| P3-6 | 音频包加密（计划 AES-CBC，实测改为 AES-GCM） | `common/server/Crypto.java` | P3-1 |
 | P3-7 | 保活与超时清理 | `common/server/KeepAlive.java` | P3-1 |
 | P3-8 | 玩家状态管理（静音/禁用/耳语） | `common/server/PlayerStateManager.java` | P2-5 |
 | P3-9 | MC 通道包分发 | `common/server/McChannelHandler.java` | P2-2 |
@@ -286,7 +287,11 @@ xiaozhi-voice/
 盖掉了 record 字段（服务端的实际版本）→ **版本不兼容永远检测不出来**。
 已删除该重写，并在 `McPacket` 接口加注释说明这个陷阱。
 
-**延后到 P5**：客户端设置界面、设备选择界面（需要 MC 的 Screen 类）。
+**后续补完**：
+- 0.1.1：按键改成 MC 原生 `KeyMapping`，玩家可在控制设置里改键。
+- 0.2.0：`updateTalking()` 支持 `VOICE_ACTIVITY` 免按键模式（录音常开 + VAD 过滤）。
+- 0.3.0：头像 HUD 替代纯文本 HUD（见 F 节）。
+- 客户端设置界面、设备选择界面仍未做（需要各平台 Screen 类）。
 
 **验收**：两个客户端进同一服务器，近距离能互相听到声音，距离拉远后音量衰减直至听不到。
 
@@ -390,14 +395,14 @@ xiaozhi-voice/
 3. **`PacketDistributor.PLAYER.with()` 在 Forge 1.21.1 收 `ServerPlayer`**
    而不是 `Supplier<ServerPlayer>`，与 1.20.1 和 NeoForge 都不同。
 
-**为什么只有 1 个目标可用**：Fabric 在 MC 1.20.5 重写了整个网络 API
+**为什么每个目标都要单独写适配层**：Fabric 在 MC 1.20.5 重写了整个网络 API
 （`PacketByteBuf` → `CustomPayload`），三平台又各有自己的通道注册方式。
-这部分代码**无法共享**，必须为每个目标单独写一份网络适配层（约 150 行/目标）。
+这部分代码**无法共享**，每个目标一份网络适配层（约 150 行/目标）。
 
 **但业务逻辑全部可复用**：UDP 语音、距离衰减、加密、配置热重载、
-命令、菜单渲染都在 `common` / `common-mc` 里，已完成并测试。
-补一个目标只需写它的 `*Networking` + `*Server` + `*Client` 三个薄适配类，
-不碰业务逻辑。
+命令、菜单渲染都在 `common` / `common-mc` 里。补一个目标只需写它的
+`*Networking` + `*Server` + `*Client` 三个薄适配类，不碰业务逻辑。
+这套分层让 A 阶段（6/6 平台适配）只改 loader 目录，common 单测保持全绿。
 
 #### 目录结构（按版本隔离）
 
@@ -419,7 +424,7 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 | P6-2 | 创建 / 加入 / 离开 | `GroupManager` + 包处理 | P6-1 |
 | P6-3 | 密码保护群组 | `GroupManager` | P6-2 |
 | P6-4 | 群组音频转发（无视距离） | `PacketRouter` | P6-2, P3-3 |
-| P6-5 | 客户端群组界面 | `common/client/gui/GroupScreen.java` | P6-2 |
+| P6-5 | 客户端群组界面 | `common-mc/src/main/java/com/xiaozhi/voice/mc/client/VoiceGroupScreen.java` | P6-2 |
 | P6-6 | 群组图标 HUD | `common/client/hud/GroupHud.java` | P6-5 |
 | P6-7 | 邀请 / 踢人 | `GroupManager` | P6-2 |
 
@@ -472,8 +477,8 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 |---|---|---|---|
 | Q1 | mod 名称 | `xiaozhi-voice` / 命令 `/xiaozhivoice` | 与现有 `xiaozhitpa`、`xiaozhi-server-sleep` 命名一致 |
 | Q2 | 项目许可证 | **MIT** | 最宽松；复用的 Apache-2.0 部分单独保留原许可 |
-| Q3 | 仓库 | 复用 `xiaozhidgg/xiaozhi-voice`，分目录 | 两个项目同仓库但各自独立 Gradle 工程与 CI job |
-| Q4 | 1.20.1 NeoForge | **做**，共 6 个目标 | NeoForge 1.20.1 存在；P0-6 验证失败则降级为 5 个 |
+| Q3 | 仓库 | 原复用 `xiaozhidgg/xiaozhi-voice` 分目录，**现已清理为只保留本项目** | 旧 `vcconfig` addon 不再需要，单仓库单工程减少 CI/路径过滤复杂度 |
+| Q4 | 1.20.1 NeoForge | **做**，共 6 个目标 | NeoForge 1.20.1 存在；已用 ForgeGradle 6.0 验证通过，6/6 全绿 |
 | Q5 | Bedrock 支持 | 后续再加（P9） | 不阻塞 Java 版开发 |
 
 ---
@@ -492,6 +497,10 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 | 2026-12-08 | **P5 完成**：OP 配置菜单 + 推送同步。核心需求三件全部落地（Fabric 1.21.1）。GUI 改为聊天栏菜单以避开 6 目标注册难题。共 235 个测试 |
 | 2026-12-08 | **C+B 完成**：音质增强（VAD/AGC/噪声门）+ 群组聊天。313 个测试 |
 | 2026-12-08 | **A 完成**：平台适配 6/6 全部可用。查 Forge 源码确认了 ChannelBuilder 的用法差异 |
+| 2026-12-08 | **v0.1.1 发布**：按键可配置（MC 原生 KeyMapping），修 mod 描述乱码、jar 缺类、CI tag 不触发 |
+| 2026-12-08 | **v0.2.0 发布**：衰减模型可选、语音激活模式、文本 HUD；协议版本升到 2 |
+| 2026-12-08 | **v0.3.0 发布**：HUD 改为玩家头像（真实皮肤 + 名字 + 说话高亮 + 可拖拽持久化） |
+| 2026-12-08 | 文档更新：仓库清理为单项目；DEVELOPMENT/TASKS 同步到 0.3.0 现状（353 个测试） |
 
 ---
 
@@ -524,19 +533,80 @@ fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
 - 所有者离开自动转移给第一个剩余成员；最后一人离开则解散
 - 群组是临时的，服务端重启即清空
 
-**命令**（普通玩家可用，不需要 OP）：
-```
-/xiaozhivoice group create <名称> [密码]
-/xiaozhivoice group join <ID> [密码]
-/xiaozhivoice group leave
-/xiaozhivoice group list
-/xiaozhivoice group kick <玩家>
-/xiaozhivoice group disband
-```
+**群组入口**（普通玩家可用，不需要 OP）：默认按 G 打开语音群组界面；支持创建、公开列表、按 ID 加入、密码输入、查看成员、复制 ID、离开、踢人和解散。
 
-**设计要点**：`applyGroupAction` 统一网络包与命令两条路径，
-避免"命令能做但界面做不到"的偏差。同组音频无视距离
-（`DistanceFilter` 早已支持，见 P3）。
+**设计要点**：群组动作通过 MC 通道发送 `GroupPacket`，服务端由 `GroupService` 统一校验并同步成员状态。同组音频仍无视距离（见 P3）。
 
 **删掉的死代码**：原设计的"每人最多创建 3 个群组"永远触发不了——
 `playerGroup` 已保证一人只能在一个群组，离开时所有权转移或群组解散。
+
+---
+
+## D · 按键可配置（v0.1.1，2026-12-08 完成）
+
+| 变更 | 内容 |
+|---|---|
+| 需求 | 玩家能在 MC 控制设置里改说话键 / 耳语键，不再硬编码键码 |
+| 实现 | 六个平台统一用 MC 原生 `KeyMapping`；Fabric 走 `KeyBindingHelper`，Forge/NeoForge 走 `RegisterKeyMappingsEvent` |
+| 键位 | `key.xiaozhi_voice.push_to_talk`（默认 V）、`key.xiaozhi_voice.whisper`（默认左 Alt） |
+| 分层 | `ClientEnvironment.isPushToTalkDown()` / `isWhisperDown()` 屏蔽平台差异，common 不碰 GLFW |
+| 依赖 | Fabric 需 `fabric-key-binding-api-v1`（漏加会编译失败） |
+
+**同期修复**：
+- `gradle.properties` 里中文 `mod_description` 写进 mods.toml 变乱码 → 统一 `\uXXXX` 转义（Gradle 按 ISO-8859-1 读 properties）
+- 首版 jar 只有 loader 自己的 class，装上就 `NoClassDefFoundError` → 三个 loader 的 `jar` 任务显式打包 `audio` / `protocol` / `common` 输出，CI 加 jar 内容校验
+- tag push 不触发 Release → workflow 的 `on.push` 补 `tags: ['v*']`
+
+---
+
+## E · 衰减模型 / 语音激活 / HUD 文本版（v0.2.0，2026-12-08 完成）
+
+| 需求 | 实现 |
+|---|---|
+| 衰减模型可选 | `ConfigKey.ATTENUATION_MODEL`，值 `LINEAR` / `INVERSE` / `THRESHOLD`；`Attenuation.byName()` 用 `Locale.ROOT` 转小写；客户端收到 `ConfigPacket` 立即 `setAttenuation()`，不重连不重启 |
+| 为什么手写增益 | `SpatialSource` 把 `AL_ROLLOFF_FACTOR` 设为 0，禁用 OpenAL 自带衰减；`SpatialAudioEngine` 每帧按距离计算增益写 `AL_GAIN`，否则切换模型无法实时生效 |
+| 语音激活（免按键） | `ConfigKey.ACTIVATION_MODE`：`PUSH_TO_TALK` / `VOICE_ACTIVITY`。后者录音常开，`MicRecorder` 内 VAD 判断，静音帧不发包；耳语仍是独立键位 |
+| 客户端 HUD（文本版） | `HudRenderer` 生成状态文本（说话/耳语/群组/附近人数/触发方式），六个平台各自挂渲染事件 |
+| 协议 | `Protocol.VERSION` 从 1 升到 **2**，旧的 `ConfigSnapshot` 新增两个字段且**追加在末尾**（否则编解码错位） |
+
+**踩坑**：
+- Forge 1.21.1 的 `RenderGuiEvent` 已被移除 → 改 `AddGuiOverlayLayersEvent`；
+  NeoForge 1.21.1 用 `RegisterGuiLayersEvent`，两者事件名不同
+- 学习了 Simple Voice Chat 的 HUD 交互形态（只看公开文档，不读源码）
+
+---
+
+## F · 玩家头像 HUD（v0.3.0，2026-12-08 完成）
+
+| 需求 | 落地 |
+|---|---|
+| 真实皮肤头像 | 从 `AbstractClientPlayer` 取皮肤纹理：1.20.1 用 `getSkinTextureLocation()`，1.21.1 用 `getSkin().texture()`；画脸部 UV `(8,8)` + 帽子层 `(40,8)`，各 16×16 |
+| 名字可设置 | 显示 `PlayerView.name()`（MC 显示名）；`hud.showNames=false` 可只留头像；名字超 12 字符截断 |
+| 说话高亮 | `lastHeard` 时间戳 + 500ms 超时判定；说话者绿色描边 `0xFF55FF55` |
+| 自己常驻 | `speakers()` 永远把自己排第一；没说话时半透明白描边 `0x60FFFFFF`，避免 HUD 整块消失、找不到拖拽把手 |
+| 拖拽 + 保存 | `HudPosition` 记录按下偏移避免跳变，松手写 `config/xiaozhi-voice-client.properties`（`hud.x` / `hud.y` / `hud.showNames`），只在 dirty 时落盘 |
+| 屏幕钳制 | `HudLayout.clampX/clampY` 按头像块尺寸算边界，至少留一行可见，换分辨率也拖得回来 |
+
+**平台事件对照**：
+
+| 平台 / 版本 | HUD 入口 |
+|---|---|
+| Fabric 1.20.1 / 1.21.1 | `HudRenderCallback.EVENT` |
+| Forge / NeoForge 1.20.1 | `RenderGuiEvent.Post` |
+| Forge 1.21.1 | `AddGuiOverlayLayersEvent` |
+| NeoForge 1.21.1 | `RegisterGuiLayersEvent` |
+
+**坑**：`level.getPlayerByUUID()` 返回 `Player`，必须转 `AbstractClientPlayer` 才能拿皮肤；
+NeoForge 1.21.1 的 `FMLPaths` 在 `net.neoforged.fml.loading` 包下，不在旧包。
+
+---
+
+## 当前状态（截至 2026-12-08）
+
+| 项 | 状态 |
+|---|---|
+| 6 平台 CI | 全绿（6 个构建 job + 1 个单测 job） |
+| 单元测试 | **353 个**：audio 92 / protocol 81 / common 180（含真实 UDP 端到端） |
+| Release | v0.1.0 / v0.1.1 / v0.2.0 / v0.3.0 均已发布并附 6 个 jar |
+| 协议版本 | 2（0.2.0 起，0.3.0 兼容） |
+| 待办 | 真实联机试听；客户端设置界面；P6~P9 剩余项；HUD 名字开关的游戏内入口 |

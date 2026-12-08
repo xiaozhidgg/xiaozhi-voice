@@ -4,9 +4,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
 
@@ -22,7 +19,6 @@ public final class HudPosition {
 
     private static final Logger LOG = LoggerFactory.getLogger("xiaozhi-voice");
 
-    private static final String FILE_NAME = "xiaozhi-voice-client.properties";
     private static final String KEY_X = "hud.x";
     private static final String KEY_Y = "hud.y";
     private static final String KEY_SHOW_NAMES = "hud.showNames";
@@ -56,13 +52,9 @@ public final class HudPosition {
         }
         loaded = true;
 
-        Path file = configDir.resolve(FILE_NAME);
-        if (!Files.isRegularFile(file)) {
-            return;
-        }
-        Properties props = new Properties();
-        try (InputStream in = Files.newInputStream(file)) {
-            props.load(in);
+        Properties props;
+        try {
+            props = ClientVoiceSettings.read(configDir);
         } catch (IOException e) {
             LOG.warn("读取 HUD 位置失败，用默认位置: {}", e.toString());
             return;
@@ -78,17 +70,12 @@ public final class HudPosition {
         if (!dirty || configDir == null) {
             return;
         }
-        Properties props = new Properties();
-        props.setProperty(KEY_X, String.valueOf(x));
-        props.setProperty(KEY_Y, String.valueOf(y));
-        props.setProperty(KEY_SHOW_NAMES, String.valueOf(showNames));
-
-        Path file = configDir.resolve(FILE_NAME);
         try {
-            Files.createDirectories(configDir);
-            try (OutputStream out = Files.newOutputStream(file)) {
-                props.store(out, "xiaozhi-voice client settings");
-            }
+            ClientVoiceSettings.update(configDir, props -> {
+                props.setProperty(KEY_X, String.valueOf(x));
+                props.setProperty(KEY_Y, String.valueOf(y));
+                props.setProperty(KEY_SHOW_NAMES, String.valueOf(showNames));
+            });
             dirty = false;
         } catch (IOException e) {
             LOG.warn("保存 HUD 位置失败: {}", e.toString());

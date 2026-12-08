@@ -1,5 +1,6 @@
 package com.xiaozhi.voice.forge;
 
+import com.xiaozhi.voice.mc.client.VoiceGroupScreen;
 import com.xiaozhi.voice.audio.spatial.Vec3;
 import com.xiaozhi.voice.client.ClientEnvironment;
 import com.xiaozhi.voice.client.ClientManager;
@@ -32,6 +33,7 @@ final class ForgeClientBootstrap implements ClientEnvironment {
     /** 按键绑定：用 MC 原生 KeyMapping，玩家可在「选项 → 控制」里改。 */
     private static KeyMapping keyPushToTalk;
     private static KeyMapping keyWhisper;
+    private static KeyMapping keyGroups;
 
     /**
      * 注册按键。
@@ -47,6 +49,9 @@ final class ForgeClientBootstrap implements ClientEnvironment {
                 "category.xiaozhi_voice");
         event.register(keyPushToTalk);
         event.register(keyWhisper);
+        keyGroups = VoiceGroupScreen.createKeyMapping();
+        event.register(keyGroups);
+        com.xiaozhi.voice.mc.client.VoiceQuickControls.register(event::register);
     }
 
     private ForgeClientBootstrap() {
@@ -64,6 +69,7 @@ final class ForgeClientBootstrap implements ClientEnvironment {
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.ClientTickEvent e) -> {
             if (e.phase == net.minecraftforge.event.TickEvent.Phase.END) {
                 ForgeClient121.tick();
+                VoiceGroupScreen.handleKey(Minecraft.getInstance(), keyGroups, ForgeVoice.clientManager());
             }
         });
 
@@ -136,6 +142,8 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
             }
         }
 
+        com.xiaozhi.voice.mc.client.VoiceQuickControls.render(gui, originX, originY + speakers.size()
+                * com.xiaozhi.voice.client.HudLayout.ROW_HEIGHT + 2);
         if (pos.isDragging()) {
             gui.drawString(font, "松开保存位置", originX,
                     originY + speakers.size()
@@ -146,22 +154,10 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
     /** 画玩家头像（脸 + 帽子层）。 */
     private static void drawFace(net.minecraft.client.gui.GuiGraphics gui,
                                  java.util.UUID uuid, int x, int y) {
-        var level = Minecraft.getInstance().level;
-        if (level == null) {
-            return;
-        }
-        var player = level.getPlayerByUUID(uuid);
-        if (!(player instanceof net.minecraft.client.player.AbstractClientPlayer clientPlayer)) {
-            return;
-        }
-        // 1.21 起皮肤改成 PlayerSkin record，不再直接暴露纹理路径
-        net.minecraft.resources.ResourceLocation skin = clientPlayer.getSkin().texture();
-        if (skin == null) {
-            return;
-        }
-        int size = com.xiaozhi.voice.client.HudLayout.FACE_SIZE;
-        gui.blit(skin, x, y, 8, 8, size, size, 64, 64);
-        gui.blit(skin, x, y, 40, 8, size, size, 64, 64);
+        com.xiaozhi.voice.mc.client.VoiceHudFaces.draw(gui, uuid, x, y,
+                player -> player.getSkin().texture(),
+                info -> info.getSkin().texture(),
+                id -> net.minecraft.client.resources.DefaultPlayerSkin.get(id).texture());
     }
 
     /** 拖拽：轮询鼠标左键与光标位置。 */
@@ -287,7 +283,7 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p != null) {
             p.displayClientMessage(
-                    Component.literal("[小智语音] " + message)
+                    Component.literal("[小志语音] " + message)
                             .withStyle(net.minecraft.ChatFormatting.RED), false);
         }
     }

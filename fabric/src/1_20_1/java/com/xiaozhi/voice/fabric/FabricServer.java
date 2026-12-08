@@ -90,10 +90,7 @@ public final class FabricServer {
             }
         });
 
-        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
-            if (manager != null) {
-                VoiceCommand.register(dispatcher, manager);
-            }
-        });
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+                VoiceCommand.registerDeferred(dispatcher, source -> source.getServer() == server ? manager : null));
     }
 }

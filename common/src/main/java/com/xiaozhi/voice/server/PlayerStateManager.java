@@ -31,9 +31,15 @@ public class PlayerStateManager {
         return states.getOrDefault(playerId, PlayerVoiceState.DEFAULT);
     }
 
-    /** 客户端上报的完整状态替换。 */
+    /** 服务端内部替换完整状态。 */
     public void set(UUID playerId, PlayerVoiceState state) {
         states.put(playerId, state);
+    }
+
+    /** 客户端可上报自己的静音和耳语；禁用与群组归属由服务端管理。 */
+    public void applyClientReport(UUID playerId, PlayerVoiceState report) {
+        states.computeIfPresent(playerId, (id, current) -> new PlayerVoiceState(
+                report.muted(), current.disabled(), report.whispering(), current.groupId()));
     }
 
     /** 切换静音（自己听不到自己说话，但别人仍能听到——除非被管理员禁用）。 */

@@ -126,9 +126,7 @@ public class NeoForgeVoice {
     }
 
     private void onRegisterCommands(RegisterCommandsEvent event) {
-        if (serverManager != null) {
-            VoiceCommand.register(event.getDispatcher(), serverManager);
-        }
+        VoiceCommand.registerDeferred(event.getDispatcher(), source -> serverManager);
     }
 
     private void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {

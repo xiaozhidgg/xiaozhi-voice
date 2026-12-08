@@ -1,10 +1,10 @@
 // 音频底层：无 Minecraft 依赖，可独立测试
 // 复用部分改编自 MC-U-Team/Voice-Chat（Apache-2.0），见 audio/LICENSE 与 NOTICE.md
 
-def lwjglVersion = '3.3.3'
+def lwjglVersion = rootProject.lwjglVersion
 
 dependencies {
-    // ⚠️ LWJGL 用 compileOnly 而非 implementation。
+    // 核心和 OpenAL 由 Minecraft 提供；Opus 在 loader 的最终 JAR 中单独打包。
     //
     // 原因：Minecraft 自己就带 LWJGL（1.20.1 是 3.3.1，1.21.1 是 3.3.3），
     // 如果把它作为 implementation 打进 mod jar，会和游戏自带的版本冲突

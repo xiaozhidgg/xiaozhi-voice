@@ -1,4 +1,4 @@
-# Xiaozhi Voice
+# 小志语音 · Xiaozhi Voice
 
 Minecraft 的距离语音聊天 mod。**服务端单点配置，客户端自动同步，改配置不用重启。**
 
@@ -18,10 +18,10 @@ Minecraft 的距离语音聊天 mod。**服务端单点配置，客户端自动�
 玩家不需要改任何本地文件。OP 改完配置，`PUSH` 类项目立即推送给所有在线客户端。
 
 **OP 游戏内改配置**
-`/xiaozhivoice` 打开可点击菜单，点 `[+]/[-]` 调整，或点数值用命令精确设置。
+按 **G → 服务端配置** 打开原生设置页。`/xiaozhivoice` 聊天菜单和管理指令仍可用。
 
 **语音群组**
-同组无视距离互相可听。6 位易读 ID（去掉了 I/O/0/1），方便口头分享。
+组内语音只发给同组成员。群主可在群组界面拖动接收距离（5–512 格，最右端为无限，默认无限）；有限距离仅限同维度。6 位易读 ID（去掉了 I/O/0/1），方便口头分享。
 
 **衰减模型可选**
 三种曲线随服务端配置切换，改完立即生效：
@@ -39,6 +39,8 @@ Minecraft 的距离语音聊天 mod。**服务端单点配置，客户端自动�
 - 自己的头像常驻（不说话时白色描边），否则 HUD 会整块消失找不到把手
 - 头像位置可以鼠标拖拽，松开自动保存，下次进游戏位置不变
 - 拖出屏幕会自动钳制回来；换分辨率也不会丢
+- 不想显示名字：改客户端 `config/xiaozhi-voice-client.properties` 的 `hud.showNames=false`
+  （名字取游戏内玩家显示名，暂无游戏内开关）
 
 参考了 [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) 的 HUD 设计。
 
@@ -90,7 +92,9 @@ activation_mode = "PUSH_TO_TALK"  # PUSH_TO_TALK / VOICE_ACTIVITY
 
 ### 2. OP 改配置
 
-游戏里执行：
+按 **G → 服务端配置**，点任一设置进行编辑、保存或恢复默认。页内标明实时生效、保存后推送、需重启三种方式；端口和绑定地址要重启服务端。此入口只对 OP 显示。
+
+也可以在游戏里执行：
 
 ```
 /xiaozhivoice
@@ -127,23 +131,22 @@ activation_mode = "PUSH_TO_TALK"  # PUSH_TO_TALK / VOICE_ACTIVITY
 |---|---|
 | 说话 | 按住 **V** |
 | 耳语 | 按住 **左 Alt**（范围更小） |
+| 麦克风闭麦 / 开麦 | **M** |
+| 关闭 / 开启语音收听 | **J** |
 
-两个键都能改：**选项 → 控制 → 小智语音**。改完自动保存到 `options.txt`。
+说话、耳语和群组快捷键都能改：**选项 → 控制 → 小志语音**。改完自动保存到 `options.txt`。
 
 耳语是独立键位而不是「说话 + 修饰键」的组合，所以可以绑到鼠标侧键或任何你顺手的键上。
 
+未入群自动使用附近语音；加入群组后发给组内成员，无需再切换频道。「客户端设置 → 麦克风测试」可进行本机试听、服务器回环和阈值校准。服务器回环只回给发起者，显示收到回包时的 UDP 往返耗时，不包含采集和播放缓冲。
+
 ### 4. 群组
 
-```
-/xiaozhivoice group create 小队           # 创建，返回 6 位 ID
-/xiaozhivoice group create 小队 密码123    # 带密码
-/xiaozhivoice group join ABC123           # 加入
-/xiaozhivoice group join ABC123 密码123    # 带密码加入
-/xiaozhivoice group list                  # 列出公开群组
-/xiaozhivoice group kick <玩家>            # 踢人（仅群主）
-/xiaozhivoice group leave                 # 离开
-/xiaozhivoice group disband               # 解散（仅群主）
-```
+在游戏中按 **G** 打开「语音群组」，普通玩家也可以使用。可在 **选项 → 控制 → 小志语音** 里改键。
+
+- **创建**：填写群组名，按需设置密码，选择公开或仅凭 ID 加入。
+- **加入**：点击公开群组，或手动输入队友分享的 6 位 ID；带密码的群组需输入密码。
+- **管理**：查看成员、复制 ID、离开群组；只有群主可以踢人或解散，操作前会提示确认。
 
 群组是临时的，服务端重启即清空。
 
@@ -157,7 +160,7 @@ activation_mode = "PUSH_TO_TALK"  # PUSH_TO_TALK / VOICE_ACTIVITY
 # Fabric 1.21.1
 ./gradlew :fabric:build -Pmc=1.21.1 -Ploader=fabric -Ptoolchain=21 -Pskip=forge,neoforge
 
-# 产物在 fabric/build/libs/xiaozhi-voice-fabric-1.21.1-0.1.0.jar
+# 产物在 fabric/build/libs/xiaozhi-voice-fabric-1.21.1-0.4.0.jar
 ```
 
 `-Pskip` 让 Gradle 只加载需要的加载器插件——三个加载器的 Gradle 插件互相冲突，不能同时存在。
@@ -187,7 +190,7 @@ forge/        Forge 适配（同上）
 docs/         设计文档与任务清单
 ```
 
-**为什么这么分层**：`audio` 和 `protocol` 和 `common` 完全不依赖 Minecraft，所以能跑单元测试。313 个测试里包含 21 个真实 UDP 端到端测试（真 socket、真认证、真加解密）。
+**为什么这么分层**：`audio` 和 `protocol` 和 `common` 完全不依赖 Minecraft，所以能跑单元测试。353 个测试里包含 21 个真实 UDP 端到端测试（真 socket、真认证、真加解密）。
 
 `common-mc` 依赖 MC 但三个加载器共用，把命令、菜单、服务端装配这些"逻辑相同但要用 MC 类"的代码集中起来。
 
@@ -208,7 +211,7 @@ docs/         设计文档与任务清单
 
 ## 已知限制
 
-- **还没做过真实联机测试**：所有验证都在单进程内完成（协议编解码、UDP 收发、距离判定、群组逻辑），没有真正起客户端听过声音。0.1.0 是"逻辑完备但未经实战"的版本。
+- **还没做过真实联机测试**：所有验证都在单进程内完成（协议编解码、UDP 收发、距离判定、群组逻辑），没有真正起客户端听过声音。0.3.0 仍是"逻辑完备但未经实战"的版本。
 - 群组不落盘，服务端重启即清空。
 
 ---
