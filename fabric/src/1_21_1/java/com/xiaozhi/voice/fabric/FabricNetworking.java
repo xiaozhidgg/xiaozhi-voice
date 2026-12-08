@@ -27,10 +27,10 @@ public final class FabricNetworking {
     /** 注册通道与接收器。 */
     public static void register(VoiceServerManager manager) {
         // 双向都要注册，否则对端发过来会被拒
-        PayloadTypeRegistry.playC2S().register(VoicePayload.ID, VoicePayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(VoicePayload.ID, VoicePayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(VoicePayload.TYPE, VoicePayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(VoicePayload.TYPE, VoicePayload.CODEC);
 
-        ServerPlayNetworking.registerGlobalReceiver(VoicePayload.ID, (payload, context) -> {
+        ServerPlayNetworking.registerGlobalReceiver(VoicePayload.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             // 网络回调不一定在主线程，切回主线程再处理（会访问玩家位置等状态）
             context.server().execute(() -> {
@@ -51,7 +51,7 @@ public final class FabricNetworking {
 
     /** 发给单个玩家。 */
     public static void sendToPlayer(ServerPlayer player, McPacket packet) {
-        if (!ServerPlayNetworking.canSend(player, VoicePayload.ID)) {
+        if (!ServerPlayNetworking.canSend(player, VoicePayload.TYPE)) {
             // 客户端没装 mod，静默跳过
             return;
         }
@@ -62,7 +62,7 @@ public final class FabricNetworking {
     public static void sendToAll(Iterable<ServerPlayer> players, McPacket packet) {
         byte[] bytes = McCodec.encode(packet);
         for (ServerPlayer player : players) {
-            if (ServerPlayNetworking.canSend(player, VoicePayload.ID)) {
+            if (ServerPlayNetworking.canSend(player, VoicePayload.TYPE)) {
                 ServerPlayNetworking.send(player, new VoicePayload(bytes));
             }
         }

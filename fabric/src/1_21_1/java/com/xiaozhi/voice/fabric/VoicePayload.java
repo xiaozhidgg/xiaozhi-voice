@@ -2,7 +2,7 @@ package com.xiaozhi.voice.fabric;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPayload;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 /**
@@ -10,17 +10,18 @@ import net.minecraft.resources.ResourceLocation;
  *
  * <p>Fabric 在 MC 1.20.5 之后重写了整个网络 API（旧的
  * {@code PacketByteBuf} + {@code registerGlobalReceiver(Identifier, ...)}
- * 已移除），这里用新的 {@code CustomPayload} 体系。
+ * 已移除），这里用新的 {@link CustomPacketPayload} 体系。
  *
  * <p>载荷内容就是 {@code McCodec} 编码后的字节——协议编解码保持在
  * 平台无关的 protocol 模块里，平台层只负责搬运字节，这样三个加载器
  * 的协议完全一致。
  */
-public record VoicePayload(byte[] data) implements CustomPayload {
+public record VoicePayload(byte[] data) implements CustomPacketPayload {
 
     /** 通道 ID：{@code xiaozhi-voice:main}。 */
-    public static final CustomPayload.Id<VoicePayload> ID =
-            new CustomPayload.Id<>(ResourceLocation.fromNamespaceAndPath("xiaozhi-voice", "main"));
+    public static final CustomPacketPayload.Type<VoicePayload> TYPE =
+            new CustomPacketPayload.Type<>(
+                    ResourceLocation.fromNamespaceAndPath("xiaozhi-voice", "main"));
 
     /**
      * 单包上限。
@@ -51,7 +52,7 @@ public record VoicePayload(byte[] data) implements CustomPayload {
     }
 
     @Override
-    public CustomPayload.Type<RegistryFriendlyByteBuf, VoicePayload> type() {
-        return new CustomPayload.Type<>(ID, CODEC);
+    public CustomPacketPayload.Type<VoicePayload> type() {
+        return TYPE;
     }
 }

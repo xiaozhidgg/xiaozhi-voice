@@ -49,7 +49,7 @@ public final class FabricClient implements ClientEnvironment {
     public static void init() {
         environment = new FabricClient();
 
-        ClientPlayNetworking.registerGlobalReceiver(VoicePayload.ID, (payload, context) -> {
+        ClientPlayNetworking.registerGlobalReceiver(VoicePayload.TYPE, (payload, context) -> {
             // 网络回调在客户端主线程执行（Fabric 保证），可直接处理
             try {
                 McPacket packet = McCodec.decode(payload.data());
@@ -66,7 +66,7 @@ public final class FabricClient implements ClientEnvironment {
             manager = new ClientManager(environment, client.player.getUUID());
             manager.initialize();
             // 主动握手
-            sendToServer(HelloPacket.create(clientVersion()));
+            environment.sendToServer(HelloPacket.create(clientVersion()));
             LOG.info("已进入服务器，开始语音握手");
         });
 
@@ -129,18 +129,21 @@ public final class FabricClient implements ClientEnvironment {
 
     @Override
     public void sendToServer(McPacket packet) {
-        if (ClientPlayNetworking.canSend(VoicePayload.ID)) {
+        if (ClientPlayNetworking.canSend(VoicePayload.TYPE)) {
             ClientPlayNetworking.send(new VoicePayload(McCodec.encode(packet)));
         }
     }
 
     @Override
     public InetSocketAddress mcServerAddress() {
-        var serverData = Minecraft.getInstance().getCurrentServer();
-        if (serverData == null) {
-            return null;  // 单人游戏
+        // 从网络连接直接取远端地址：比读 ServerData 的 ip/port 字段更稳定，
+        // 那两个字段在不同版本里名称与可见性变过。
+        var conn = Minecraft.getInstance().getConnection();
+        if (conn == null) {
+            return null;  // 单人游戏或未连接
         }
-        return new InetSocketAddress(serverData.ip, serverData.port);
+        var addr = conn.getConnection().getRemoteAddress();
+        return addr instanceof InetSocketAddress isa ? isa : null;
     }
 
     @Override

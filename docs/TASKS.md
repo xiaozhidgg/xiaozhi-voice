@@ -317,6 +317,74 @@ xiaozhi-voice/
 
 ---
 
+### ✅ P5 完成情况（2026-12-08）
+
+**核心链路已在 Fabric 1.21.1 上完整跑通，CI 7 个 job 全绿。**
+
+#### GUI 方案变更（重要）
+
+原计划用**箱子 GUI 容器**，实际改用**聊天栏可点击菜单**。理由：
+
+| 箱子 GUI | 聊天栏菜单 |
+|---|---|
+| 要为 6 个目标各注册 MenuType | 零注册 |
+| 1.20.5 后 `ItemStack` 从 NBT 改成 DataComponents，三平台写法全不同 | 只用 `Component` + `ClickEvent`，跨版本稳定 |
+| 需要写 `AbstractContainerScreen` 子类，渲染 API 有版本差异 | 不需要渲染代码 |
+
+功能上未打折扣：每个配置项一行，点 `[+]/[-]` 调整、点数值用命令精确设置、
+按生效方式分组着色（绿=实时、黄=需推送、红=需重启）。另提供
+`/xiaozhivoice set <键> <值>` 用于输入任意值。
+
+#### 实际交付
+
+| 计划 | 实际 | 说明 |
+|---|---|---|
+| `ConfigContainer` / `ScreenRenderer` / `ConfigScreen` | `ConfigEditor`（common）+ `ConfigMenuRenderer`（common-mc） | 数据构建与渲染分离，前者可完整单测 |
+| `*Command.java`（各平台） | `VoiceCommand`（common-mc，一份） | Brigadier 是 Mojang 独立库，跨版本 API 一致 |
+| `ConfigPusher` | `VoiceServerManager.pushConfigToAll()` | — |
+| `ConfigApplier` / 重连 | `ClientManager.onConfig()` | P4 已实现 |
+| OP 权限校验 | `Commands.literal(...).requires(s -> s.hasPermission(2))` | Brigadier 内建 |
+
+#### 三个核心需求的落地位置
+
+| 需求 | 实现 | 状态 |
+|---|---|---|
+| **热重载**（改了不用重启） | `ConfigStore` 值存 `ConcurrentHashMap`，读取方每次现读不缓存 | ✅ 已测 |
+| **UI 改配置** | `/xiaozhivoice` 菜单（可点击）+ `set` 命令 | ✅ Fabric 1.21.1 |
+| **服务端单点配置客户端自动同步** | `ApplyMode.PUSH` 的项改完立即 `pushConfigToAll()` | ✅ Fabric 1.21.1 |
+
+#### 平台适配进度
+
+| 目标 | 编译 | 语音功能 | 说明 |
+|---|---|---|---|
+| **fabric 1.21.1** | ✅ | ✅ **完整可用** | 服务端+客户端全链路 |
+| fabric 1.20.1 | ✅ | ❌ | 网络 API 待适配（旧 `PacketByteBuf` 体系） |
+| neoforge 1.21.1 | ✅ | ❌ | 待适配 `RegisterPayloadHandlersEvent` |
+| neoforge 1.20.1 | ✅ | ❌ | 待适配（且包名是 `net.minecraftforge`） |
+| forge 1.21.1 | ✅ | ❌ | 待适配 `SimpleChannel` |
+| forge 1.20.1 | ✅ | ❌ | 待适配 |
+
+**为什么只有 1 个目标可用**：Fabric 在 MC 1.20.5 重写了整个网络 API
+（`PacketByteBuf` → `CustomPayload`），三平台又各有自己的通道注册方式。
+这部分代码**无法共享**，必须为每个目标单独写一份网络适配层（约 150 行/目标）。
+
+**但业务逻辑全部可复用**：UDP 语音、距离衰减、加密、配置热重载、
+命令、菜单渲染都在 `common` / `common-mc` 里，已完成并测试。
+补一个目标只需写它的 `*Networking` + `*Server` + `*Client` 三个薄适配类，
+不碰业务逻辑。
+
+#### 目录结构（按版本隔离）
+
+```
+fabric/src/main/          两版本共用的资源（fabric.mod.json）
+fabric/src/1_21_1/java/   1.21.1 专用（VoicePayload/FabricNetworking/FabricServer/FabricClient）
+fabric/src/1_20_1/java/   1.20.1 专用（目前仅最小入口）
+```
+
+`build.gradle` 里按 `mcVersion` 选目录：`srcDirs += ["src/${mcVersion.replace('.', '_')}/java"]`
+
+---
+
 ## P6 · 群组聊天
 
 | # | 任务 | 交付物 | 依赖 |
@@ -395,3 +463,4 @@ xiaozhi-voice/
 | 2026-12-08 | **P2 完成**：协议层 + 配置系统 80 个单测全过。ConfigStore 因可测性放 protocol 模块 |
 | 2026-12-08 | **P3 完成**：服务端 UDP + 距离衰减 63 个单测全过（含 11 个真实 UDP 端到端）。共 184 个测试 |
 | 2026-12-08 | **P4 完成**：客户端管线 89 个单测全过（含 10 个客户端 UDP）。共 210 个测试。修 WelcomePacket 版本校验 bug |
+| 2026-12-08 | **P5 完成**：OP 配置菜单 + 推送同步。核心需求三件全部落地（Fabric 1.21.1）。GUI 改为聊天栏菜单以避开 6 目标注册难题。共 235 个测试 |

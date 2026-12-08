@@ -18,8 +18,6 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -224,7 +222,8 @@ class VoiceClientTest {
 
     private static UdpSoundPacket awaitSound(VoiceClient c, long timeoutMs)
             throws InterruptedException {
-        AtomicReference<UdpSoundPacket> ref = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<UdpSoundPacket> ref =
+                new java.util.concurrent.atomic.AtomicReference<>();
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             c.drainIncoming(ref::set);
@@ -243,13 +242,17 @@ class VoiceClientTest {
         private DatagramSocket socket;
         private Thread thread;
         private volatile boolean running = true;
-        private final AtomicReference<UdpAuthPacket> lastAuth = new AtomicReference<>();
+        // 用队列而非原子引用：重连测试需要拿到**新的**认证包，
+        // 原子引用会立刻返回上一次的旧值，导致回错地址。
+        private final java.util.concurrent.LinkedBlockingQueue<UdpAuthPacket> auths =
+                new java.util.concurrent.LinkedBlockingQueue<>();
         private final java.util.concurrent.LinkedBlockingQueue<UdpMicPacket> mics =
                 new java.util.concurrent.LinkedBlockingQueue<>();
         private final java.util.concurrent.LinkedBlockingQueue<UdpKeepAlivePacket> keepAlives =
                 new java.util.concurrent.LinkedBlockingQueue<>();
         private volatile InetSocketAddress clientAddress;
-        private final AtomicInteger sendSeq = new AtomicInteger(100);
+        private final java.util.concurrent.atomic.AtomicInteger sendSeq =
+                new java.util.concurrent.atomic.AtomicInteger(100);
 
         void start() throws IOException {
             socket = new DatagramSocket(0, InetAddress.getLoopbackAddress());
@@ -294,7 +297,7 @@ class VoiceClientTest {
             if (data[0] == 0x00) {
                 var packet = UdpCodec.decode(java.util.Arrays.copyOfRange(data, 1, data.length));
                 if (packet instanceof UdpAuthPacket auth) {
-                    lastAuth.set(auth);
+                    auths.offer(auth);
                 }
                 return;
             }
@@ -317,15 +320,7 @@ class VoiceClientTest {
         }
 
         UdpAuthPacket awaitAuth(long timeoutMs) throws InterruptedException {
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            while (System.currentTimeMillis() < deadline) {
-                UdpAuthPacket a = lastAuth.get();
-                if (a != null) {
-                    return a;
-                }
-                Thread.sleep(10);
-            }
-            return null;
+            return auths.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
 
         UdpMicPacket awaitMic(long timeoutMs) throws InterruptedException {

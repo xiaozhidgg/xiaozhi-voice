@@ -14,6 +14,7 @@ import com.xiaozhi.voice.protocol.packet.PlayerStatePacket;
 import com.xiaozhi.voice.protocol.packet.SecretPacket;
 import com.xiaozhi.voice.protocol.packet.WelcomePacket;
 import com.xiaozhi.voice.server.Authenticator;
+import com.xiaozhi.voice.server.ConfigEditor;
 import com.xiaozhi.voice.server.PlayerSource;
 import com.xiaozhi.voice.server.PlayerStateManager;
 import com.xiaozhi.voice.server.PlayerView;
