@@ -328,6 +328,13 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     }
 
     @Override
+    public GroupManager.Result groupAction(UUID playerId, GroupAction action,
+                                           String groupId, String password,
+                                           UUID target, boolean open) {
+        return applyGroupAction(playerId, action, groupId, password, target, open);
+    }
+
+    @Override
     public VoiceGroup groupOf(UUID playerId) {
         return groups == null ? null : groups.groupOf(playerId);
     }
