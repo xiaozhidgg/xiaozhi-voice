@@ -71,6 +71,21 @@ xiaozhi-voice/
 
 **验收**：CI 六个 job 全绿，产出 6 个 jar。
 
+**✅ P0 已完成（2026-12-08）**：6 个目标全部编译通过，产物验证无误。
+远程 commit `35116b8b`。
+
+**P0 阶段新发现（已写入本节）**：
+- **GitHub 只识别仓库根目录的 `.github/workflows/`**，放在子目录不会被识别。
+  两个工程的工作流都必须放根目录，用 `paths:` 过滤 + `working-directory` 区分。
+- **NeoForge 1.20.1 的包名是 `net.minecraftforge`**，不是 `net.neoforged`
+  （NeoForge 1.20.1 从 Forge 分叉，1.20.2 才改包名）。
+  需要两个互斥的入口类，构建脚本按版本 `exclude` 另一个。
+  同理，1.20.1 读 `META-INF/mods.toml`，1.20.2+ 读 `neoforge.mods.toml`，
+  打包时按版本只保留对应的一个。
+- NeoForge 1.20.1 的 Maven 坐标是 `net.neoforged:forge:1.20.1-47.1.106`
+  （注意 group 是 `neoforged` 但 artifact 是 `forge`），用 ForgeGradle 6.0 构建，
+  不是 ModDevGradle。
+
 **已知坑（从 vcconfig 项目实测得出）**：
 - `plugins {}` 块不支持变量插值 → 用 `buildscript` + `apply plugin`
 - Fabric Loom 1.19.x 要求 Gradle ≥9.8
@@ -269,3 +284,4 @@ xiaozhi-voice/
 |---|---|
 | 2026-12-08 | 初版，基于 vcconfig（SVC addon）的实测经验编写 |
 | 2026-12-08 | 五项待确认事项全部确定：名称/许可证/仓库/6 目标/Bedrock 延后；新增 P9 阶段 |
+| 2026-12-08 | **P0 完成**：6 个目标编译通过。记录 GitHub 工作流必须放根目录、NeoForge 1.20.1 包名差异 |

@@ -1,0 +1,15 @@
+// 服务端与客户端共用逻辑
+// 本模块不直接编译，源码由各加载器模块纳入（各 loader 的 MC 依赖不同）
+// 各 loader 模块用 sourceSets { main { java { srcDirs += '../common/src/main/java' } } }
+
+dependencies {
+    compileOnly 'org.slf4j:slf4j-api:2.0.9'
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = []
+        }
+    }
+}

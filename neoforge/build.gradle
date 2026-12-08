@@ -1,0 +1,120 @@
+// NeoForge 平台适配
+//
+// 1.21.1：net.neoforged:neoforge + ModDevGradle 2.x
+// 1.20.1：net.neoforged:forge（注意不是 neoforge）+ ForgeGradle 6.0
+//
+// 两个版本用不同构建插件，这里按版本条件分支。
+
+buildscript {
+    repositories {
+        maven { url = 'https://maven.creeperhost.net/' }
+        maven { url = 'https://maven.neoforged.net/releases/' }
+        maven { url = 'https://maven.minecraftforge.net/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    dependencies {
+        if (rootProject.versions.moddevgradle) {
+            classpath "net.neoforged:moddev-gradle:${rootProject.versions.moddevgradle}"
+        } else {
+            classpath "net.minecraftforge.gradle:ForgeGradle:${rootProject.versions.neoforgegradle}"
+        }
+    }
+}
+
+if (rootProject.versions.moddevgradle) {
+    // ── 1.21.1：ModDevGradle ──────────────────────────────
+    apply plugin: 'net.neoforged.moddev'
+
+    neoForge {
+        version = rootProject.versions.neoforge
+        runs {
+            server {
+                server()
+            }
+            client {
+                client()
+            }
+        }
+    }
+} else {
+    // ── 1.20.1：ForgeGradle（NeoForge 变体）──────────────
+    apply plugin: 'net.minecraftforge.gradle'
+
+    minecraft {
+        mappings channel: 'official', version: rootProject.mcVersion
+        runs {
+            server {
+                workingDirectory project.file('run')
+                mods {
+                    "${project.mod_id}" {
+                        source sourceSets.main
+                    }
+                }
+            }
+        }
+    }
+}
+
+dependencies {
+    if (rootProject.versions.moddevgradle) {
+        // ModDevGradle 通过 neoForge {} 块已声明 minecraft 依赖
+    } else {
+        minecraft "net.neoforged:forge:${rootProject.versions.neoforge}"
+    }
+
+    implementation project(':audio')
+    implementation project(':protocol')
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs += ['../common/src/main/java']
+
+            // NeoForge 1.20.1 包名是 net.minecraftforge，1.20.2+ 才是 net.neoforged。
+            // 两个入口类互斥，按版本只编译其中一个。
+            if (rootProject.versions.moddevgradle) {
+                exclude 'com/xiaozhi/voice/neoforge/v1201/**'
+            } else {
+                exclude 'com/xiaozhi/voice/neoforge/NeoForgeVoice.java'
+            }
+        }
+    }
+}
+
+processResources {
+    def props = [
+            mod_id         : project.mod_id,
+            mod_name       : project.mod_name,
+            mod_version    : project.version,
+            mod_license    : project.mod_license,
+            mod_description: project.mod_description,
+            mc_version     : project.mcVersion,
+            neoforge_version: project.versions.neoforge
+    ]
+    inputs.properties props
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand props
+    }
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+// NeoForge 1.20.1 读 META-INF/mods.toml，1.20.2+ 读 META-INF/neoforge.mods.toml。
+// 打包时按版本只保留对应的那一个，避免元数据冲突。
+jar {
+    if (rootProject.versions.moddevgradle) {
+        exclude 'META-INF/mods.toml'
+    } else {
+        exclude 'META-INF/neoforge.mods.toml'
+    }
+}
+
+jar {
+    from('.') {
+        include 'LICENSE'
+        rename { "${it}_${project.mod_id}" }
+    }
+}

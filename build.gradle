@@ -1,0 +1,70 @@
+// 各 MC 版本 / 加载器的坐标矩阵
+
+def matrix = [
+        '1.20.1': [
+                java        : 17,
+                // Fabric
+                fabric_loader: '0.14.19',
+                fabric_api   : '0.92.2+1.20.1',
+                loom         : '1.19.7',
+                // Forge
+                forge        : '47.4.29',
+                forgegradle  : '[6.0,7.0)',
+                // NeoForge 1.20.1：坐标是 net.neoforged:forge（不是 neoforge），
+                // 且用 ForgeGradle 6.0 构建，不是 ModDevGradle
+                neoforge        : '1.20.1-47.1.106',
+                neoforgegradle  : '[6.0,7.0)'
+        ],
+        '1.21.1': [
+                java        : 21,
+                // Fabric
+                fabric_loader: '0.15.11',
+                fabric_api   : '0.115.1+1.21.1',
+                loom         : '1.19.3',
+                // Forge
+                forge        : '52.1.21',
+                forgegradle  : '[6.0,7.0)',
+                // NeoForge 1.21.1：标准 net.neoforged:neoforge + ModDevGradle
+                neoforge       : '21.1.268',
+                moddevgradle   : '2.0.149'
+        ]
+]
+
+ext.mcVersion = project.findProperty('mc') ?: '1.21.1'
+ext.loaderType = project.findProperty('loader') ?: 'fabric'
+ext.matrix = matrix
+ext.versions = matrix[mcVersion]
+
+if (versions == null) {
+    throw new GradleException("不支持的 MC 版本: ${mcVersion}（支持: ${matrix.keySet().join(', ')}）")
+}
+
+// 编译用 toolchain 版本。CI 传 -Ptoolchain 覆盖，
+// 因为 Gradle 守护进程必须跑在 JVM 25（Loom 1.19.x 要求），与编译目标版本解耦。
+ext.toolchainVersion = (project.findProperty('toolchain') ?: versions.java) as Integer
+
+allprojects {
+    apply plugin: 'java'
+
+    group = 'com.xiaozhi.voice'
+    version = "${mod_version}+${mcVersion}-${loaderType}"
+
+    repositories {
+        mavenCentral()
+        maven { url = 'https://maven.fabricmc.net/' }
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://maven.creeperhost.net/' }
+    }
+
+    java {
+        toolchain.languageVersion = JavaLanguageVersion.of(rootProject.toolchainVersion)
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.withType(ProcessResources).configureEach {
+        filteringCharset = 'UTF-8'
+    }
+}

@@ -1,0 +1,25 @@
+// 音频底层：无 Minecraft 依赖，可独立测试
+// 复用部分改编自 MC-U-Team/Voice-Chat（Apache-2.0），见 audio/LICENSE
+
+dependencies {
+    // LWJGL Opus 编解码绑定（复用部分依赖它）
+    implementation 'org.lwjgl:lwjgl-opus:3.3.3'
+    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-windows'
+    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-linux'
+    runtimeOnly 'org.lwjgl:lwjgl-opus:3.3.3:natives-macos'
+
+    // LWJGL OpenAL：3D 空间音频（P1-6，自研部分依赖它）
+    implementation 'org.lwjgl:lwjgl-openal:3.3.3'
+    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-windows'
+    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-linux'
+    runtimeOnly 'org.lwjgl:lwjgl-openal:3.3.3:natives-macos'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+    // 无音频设备的 CI 环境会跳过设备相关测试
+    systemProperty 'java.awt.headless', 'true'
+}

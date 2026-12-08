@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${mod_version}",
+  "name": "${mod_name}",
+  "description": "${mod_description}",
+  "authors": [
+    "xiaozhi"
+  ],
+  "contact": {
+    "sources": "https://github.com/xiaozhidgg/xiaozhi-voice"
+  },
+  "license": "${mod_license}",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.xiaozhi.voice.fabric.FabricVoice"
+    ],
+    "client": [
+      "com.xiaozhi.voice.fabric.FabricVoiceClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${mc_version}",
+    "java": ">=17",
+    "fabric-api": "*"
+  }
+}

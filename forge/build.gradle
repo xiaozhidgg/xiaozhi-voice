@@ -1,0 +1,76 @@
+// Forge 平台适配
+// 注意：ForgeGradle 不支持 Gradle 9，CI 里 Forge 目标用 Gradle 8.10.2
+
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "net.minecraftforge.gradle:ForgeGradle:${rootProject.versions.forgegradle}"
+    }
+}
+
+apply plugin: 'net.minecraftforge.gradle'
+
+minecraft {
+    mappings channel: 'official', version: rootProject.mcVersion
+
+    runs {
+        server {
+            workingDirectory project.file('run')
+            mods {
+                "${project.mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+        client {
+            workingDirectory project.file('run')
+            mods {
+                "${project.mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${rootProject.mcVersion}-${rootProject.versions.forge}"
+
+    implementation project(':audio')
+    implementation project(':protocol')
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs += ['../common/src/main/java']
+        }
+    }
+}
+
+processResources {
+    def props = [
+            mod_id         : project.mod_id,
+            mod_name       : project.mod_name,
+            mod_version    : project.version,
+            mod_license    : project.mod_license,
+            mod_description: project.mod_description,
+            mc_version     : project.mcVersion,
+            forge_version  : project.versions.forge
+    ]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+jar {
+    from('.') {
+        include 'LICENSE'
+        rename { "${it}_${project.mod_id}" }
+    }
+}

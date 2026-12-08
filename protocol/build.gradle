@@ -1,0 +1,11 @@
+// 协议层：无 Minecraft 依赖，跨加载器共用同一份编解码实现
+// 这是 Fabric / NeoForge / Forge 玩家互通的基础
+
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+}

@@ -1,0 +1,39 @@
+package com.xiaozhi.voice.forge;
+
+import com.xiaozhi.voice.VoiceMod;
+import net.minecraftforge.fml.common.Mod;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Forge 入口。 */
+@Mod(VoiceMod.MOD_ID)
+public class ForgeVoice {
+
+    private static final Logger LOG = LoggerFactory.getLogger(VoiceMod.MOD_ID);
+
+    public ForgeVoice() {
+        VoiceMod.setLogger(new VoiceMod.Logger() {
+            @Override
+            public void info(String msg) {
+                LOG.info(msg);
+            }
+
+            @Override
+            public void warn(String msg) {
+                LOG.warn(msg);
+            }
+
+            @Override
+            public void warn(String msg, Throwable t) {
+                LOG.warn(msg, t);
+            }
+
+            @Override
+            public void error(String msg, Throwable t) {
+                LOG.error(msg, t);
+            }
+        });
+
+        VoiceMod.log("已加载（Forge）");
+    }
+}

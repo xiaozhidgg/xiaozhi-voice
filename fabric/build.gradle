@@ -1,0 +1,61 @@
+// Fabric 平台适配
+// 注意：plugins {} 块不支持变量插值，用 buildscript 方式以便从版本矩阵取版本号
+
+buildscript {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    dependencies {
+        classpath "net.fabricmc:fabric-loom:${rootProject.versions.loom}"
+    }
+}
+
+apply plugin: 'fabric-loom'
+
+dependencies {
+    minecraft "com.mojang:minecraft:${rootProject.mcVersion}"
+    // 用 Mojang 官方映射（mojmap），与文档里的类名一致
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${rootProject.versions.fabric_loader}"
+    modImplementation fabricApi.module('fabric-command-api-v2', rootProject.versions.fabric_api)
+    modImplementation fabricApi.module('fabric-networking-api-v1', rootProject.versions.fabric_api)
+    modImplementation fabricApi.module('fabric-lifecycle-events-v1', rootProject.versions.fabric_api)
+
+    // 音频底层与协议层：作为普通库打包进 jar
+    implementation project(':audio')
+    implementation project(':protocol')
+}
+
+sourceSets {
+    main {
+        java {
+            // 把 common 的源码纳入本模块编译
+            srcDirs += ['../common/src/main/java']
+        }
+    }
+}
+
+processResources {
+    def props = [
+            mod_id         : project.mod_id,
+            mod_name       : project.mod_name,
+            mod_version    : project.version,
+            mod_license    : project.mod_license,
+            mod_description: project.mod_description,
+            mc_version     : project.mcVersion,
+            loader_version : project.versions.fabric_loader
+    ]
+    inputs.properties props
+    filesMatching('fabric.mod.json') {
+        expand props
+    }
+}
+
+jar {
+    from('.') {
+        include 'LICENSE'
+        rename { "${it}_${project.mod_id}" }
+    }
+}
