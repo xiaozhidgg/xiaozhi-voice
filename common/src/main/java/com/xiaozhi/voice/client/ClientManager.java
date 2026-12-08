@@ -80,6 +80,9 @@ public class ClientManager {
 
     /** 超过这么久没收到音频，就算他不在说话了。 */
     private static final long SPEAKING_TIMEOUT_MS = 500L;
+
+    /** HUD 位置与拖拽状态（仅客户端本地）。 */
+    private final HudPosition hudPosition = new HudPosition();
     private volatile byte[] secret;
     private volatile InetSocketAddress voiceAddress;
 
@@ -114,6 +117,8 @@ public class ClientManager {
      * <p>初始化音频资源。若音频设备不可用，语音功能自动禁用但不影响游戏。
      */
     public void initialize() {
+        // HUD 位置是本地偏好，进服务器时读一次
+        hudPosition.load(env.configDir());
         try {
             // 配置可能还没下发，先用线性；onConfig 到了再换成服务端指定的模型
             audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
@@ -646,6 +651,54 @@ public class ClientManager {
                 group == null ? 0 : group.members().size(),
                 speakers,
                 config.activationMode());
+    }
+
+    /**
+     * HUD 要显示的说话者。
+     *
+     * <p>为什么要"自己的头像常驻"：不然你不说话时整个 HUD 消失，
+     * 想拖都找不到把手。
+     *
+     * <p>只列最近说过话的人 —— 客户端只知道谁发过音频包，
+     * 不知道"附近有谁但没说话"。要显示那些得让服务端下发玩家列表，
+     * 那是另一个量级的改动。
+     */
+    public record SpeakerEntry(UUID uuid, String name, boolean speaking, boolean isSelf) {
+    }
+
+    /** 说话者列表，自己永远排第一。 */
+    public List<SpeakerEntry> speakers() {
+        List<SpeakerEntry> out = new java.util.ArrayList<>();
+
+        // 自己常驻
+        PlayerView self = env.localPlayer();
+        String selfName = self != null ? self.name() : shortId(playerId);
+        out.add(new SpeakerEntry(playerId, selfName, talking, true));
+
+        // 最近说过话的其他人
+        for (UUID id : activeSpeakers(16)) {
+            if (id.equals(playerId)) {
+                continue;
+            }
+            PlayerView view = env.playerById(id);
+            out.add(new SpeakerEntry(id,
+                    view != null ? view.name() : shortId(id), true, false));
+        }
+        return out;
+    }
+
+    private static String shortId(UUID id) {
+        return id.toString().substring(0, 8);
+    }
+
+    /** HUD 位置（含拖拽状态）。 */
+    public HudPosition hudPosition() {
+        return hudPosition;
+    }
+
+    /** 保存 HUD 位置（拖拽结束或退出时调用）。 */
+    public void saveHudPosition() {
+        hudPosition.saveIfDirty(env.configDir());
     }
 
     public State state() {

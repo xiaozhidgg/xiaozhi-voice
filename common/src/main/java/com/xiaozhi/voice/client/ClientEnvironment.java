@@ -37,6 +37,14 @@ public interface ClientEnvironment {
     /** 耳语键是否按下。 */
     boolean isWhisperDown();
 
+    /**
+     * 客户端配置目录（存 HUD 位置等本地设置）。
+     *
+     * <p>这些是每个玩家自己的偏好，不能放服务端——
+     * 服务端不该知道你的 HUD 拖到哪了。
+     */
+    java.nio.file.Path configDir();
+
     /** 相机位置（用于 3D 音频的监听者）。通常比玩家脚部位置高 1.6 格。 */
     Vec3 cameraPosition();
 

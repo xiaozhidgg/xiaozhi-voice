@@ -252,6 +252,12 @@ class ClientManagerTest {
             return whisperKey;
         }
 
+        public java.nio.file.Path configDir() {
+            // 测试用临时目录，不写真实 config
+            return java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xiaozhi-test");
+        }
+
         public Vec3 cameraPosition() {
             return new Vec3(0, 65.6, 0);
         }

@@ -34,4 +34,15 @@ public interface PlayerView {
      * 返回相同值才参与距离计算。
      */
     String dimension();
+
+    /**
+     * 玩家显示名。
+     *
+     * <p>给 default 实现是为了不破坏已有的测试替身——它们只关心
+     * 位置和维度，不关心名字。客户端 HUD 需要真名，会覆盖它。
+     */
+    default String name() {
+        String id = uuid().toString();
+        return id.substring(0, Math.min(8, id.length()));
+    }
 }
