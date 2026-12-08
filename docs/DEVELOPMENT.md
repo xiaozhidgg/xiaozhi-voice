@@ -1,8 +1,10 @@
 # 开发文档
 
 > 项目：xiaozhi-voice —— 我的世界（Java 版）距离语音聊天 mod
-> 目标平台：Fabric / NeoForge / Forge × Minecraft 1.20.1 / 1.21.1
-> 许可证：待定（见 [许可证与署名](#许可证与署名)）
+> mod id：`xiaozhi-voice`　命令：`/xiaozhivoice`
+> 目标平台：Fabric / NeoForge / Forge × Minecraft 1.20.1 / 1.21.1（6 个构建目标）
+> 许可证：MIT（复用的第三方代码保留原许可，见 [许可证与署名](#7-许可证与署名)）
+> 仓库：https://github.com/xiaozhidgg/xiaozhi-voice（与 `vcconfig` addon 同仓库，分目录）
 
 本文档面向参与开发的人，说明整体架构、模块划分、关键协议和实现约束。
 任务拆分与进度见 [任务清单](TASKS.md)。
@@ -72,6 +74,26 @@
 
 ## 3. 模块划分
 
+### 3.0 仓库布局
+
+本项目与 `vcconfig`（SVC addon）是**同仓库的两个独立工程**：
+
+```
+xiaozhi-voice/                    # GitHub: xiaozhidgg/xiaozhi-voice
+├── vcconfig/                     # 已有：Simple Voice Chat 配置管理 addon
+│   ├── settings.gradle           # 独立 Gradle 工程
+│   └── .github/workflows/        # 独立 CI（5 个目标）
+└── xiaozhi-voice/                # 本项目：自研语音 mod
+    ├── settings.gradle           # 独立 Gradle 工程
+    ├── .github/workflows/        # 独立 CI（6 个目标）
+    └── docs/
+```
+
+两个工程各自有独立的 `settings.gradle` 和 CI job，互不影响。
+CI 触发时用路径过滤（`paths:`）避免互相触发。
+
+### 3.0.1 本项目内部结构
+
 ```
 xiaozhi-voice/
 ├── audio/              # 音频底层（复用 + 自研，无 MC 依赖）
@@ -79,17 +101,21 @@ xiaozhi-voice/
 │   ├── opus/           # Opus 编解码
 │   ├── mic/            # 麦克风采集
 │   ├── speaker/        # 扬声器播放
-│   └── spatial/        # 3D 空间音频（自研）
+│   ├── spatial/        # 3D 空间音频（自研）
+│   ├── denoise/        # RNNoise 降噪（P7）
+│   └── record/         # 录音（P7）
 ├── protocol/           # 协议定义（无 MC 依赖，跨加载器共用）
 │   ├── packet/         # 包定义（编解码）
 │   └── data/           # 数据结构（配置快照、玩家状态、群组）
 ├── common/             # 服务端与客户端共用逻辑
 │   ├── config/         # 配置模型 + 热重载
 │   ├── server/         # UDP 服务、认证、转发、群组、距离计算
-│   └── client/         # 客户端状态机、音频管线
+│   ├── client/         # 客户端状态机、音频管线
+│   └── gui/            # OP 配置 GUI
 ├── fabric/             # Fabric 平台适配
 ├── neoforge/           # NeoForge 平台适配
 ├── forge/              # Forge 平台适配
+├── geyser/             # Bedrock 接入（P9）
 └── docs/
 ```
 
@@ -300,7 +326,7 @@ ConfigChangeEvent 触发
 点哪个格子就是哪个动作。
 
 **字符串项**（`voice_host`、`bind_address`）用命令输入：
-`/xzvoice set <key> <值>`。告示牌输入需 mixin 拦截回包，为保持零 mixin 而放弃。
+`/xiaozhivoice set <key> <值>`。告示牌输入需 mixin 拦截回包，为保持零 mixin 而放弃。
 
 ---
 
@@ -330,12 +356,17 @@ gradle :fabric:build   -Pmc=1.21.1 -Ploader=fabric   -Pskip=forge,neoforge
 gradle :neoforge:build -Pmc=1.21.1 -Ploader=neoforge -Pskip=fabric,forge
 gradle :forge:build    -Pmc=1.21.1 -Ploader=forge    -Pskip=fabric,neoforge
 
-# 1.20.1（无 NeoForge）
-gradle :fabric:build -Pmc=1.20.1 -Ploader=fabric -Pskip=forge,neoforge
-gradle :forge:build  -Pmc=1.20.1 -Ploader=forge  -Pskip=fabric,neoforge
+# 1.20.1
+gradle :fabric:build   -Pmc=1.20.1 -Ploader=fabric   -Pskip=forge,neoforge
+gradle :neoforge:build -Pmc=1.20.1 -Ploader=neoforge -Pskip=fabric,forge
+gradle :forge:build    -Pmc=1.20.1 -Ploader=forge    -Pskip=fabric,neoforge
 ```
 
-CI 用 GitHub Actions 矩阵编译 5 个目标，产物上传为 Artifacts。
+CI 用 GitHub Actions 矩阵编译 6 个目标，产物上传为 Artifacts。
+
+> ⚠️ **1.20.1 的 NeoForge**：ModDevGradle 2.x 主要针对 1.20.2+，
+> 1.20.1 可能需要用 ForgeGradle 的 NeoForge 变体或降级 ModDevGradle 版本。
+> P0 阶段验证时若失败，降级为 5 个目标（1.20.1 只做 Fabric / Forge）。
 
 ### 6.3 settings.gradle 读参数的正确方式
 
@@ -378,9 +409,14 @@ Apache-2.0 允许闭源再分发，也允许你的代码使用不同许可证。
 
 ### 7.3 本项目许可证
 
-待定。取决于是否保留 MC-U-Team 衍生代码：
-- 保留 → 你的代码可选 MIT / Apache-2.0 / GPL 等任意许可证
-- 不保留（完全自研音频层）→ 无任何约束
+**MIT**。
+
+`audio/` 模块中改编自 MC-U-Team 的部分仍适用 Apache-2.0，
+文件头保留原版权声明，`audio/LICENSE` 保留 Apache-2.0 全文。
+其余自研代码适用 MIT，仓库根目录放 `LICENSE`（MIT）。
+
+Apache-2.0 与 MIT 兼容：MIT 代码可以包含 Apache-2.0 代码，
+只要保留两者的许可声明。
 
 ---
 

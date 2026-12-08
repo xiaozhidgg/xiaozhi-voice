@@ -6,11 +6,36 @@
 
 ---
 
+## 已定事项
+
+| 项 | 决定 |
+|---|---|
+| **mod id** | `xiaozhi-voice` |
+| **命令** | `/xiaozhivoice` |
+| **许可证** | MIT |
+| **仓库** | 复用 `xiaozhidgg/xiaozhi-voice`（与 vcconfig addon 同仓库，分目录） |
+| **构建目标** | 6 个：1.21.1 × Fabric/NeoForge/Forge，1.20.1 × Fabric/NeoForge/Forge |
+| **Bedrock 支持** | 后续再加（不在 P0~P8 范围） |
+
+仓库目录结构：
+
+```
+xiaozhi-voice/
+├── vcconfig/           # 已有：SVC addon（独立项目）
+├── xiaozhi-voice/      # 本项目：自研语音 mod
+│   ├── docs/
+│   ├── audio/  protocol/  common/
+│   └── fabric/  neoforge/  forge/
+└── .github/workflows/
+```
+
+---
+
 ## 阶段总览
 
 | 阶段 | 目标 | 估算代码量 | 产出 |
 |---|---|---|---|
-| **P0** | 工程骨架 + CI 跑通 | ~200 行 | 5 个平台能出空 jar |
+| **P0** | 工程骨架 + CI 跑通 | ~200 行 | 6 个平台能出空 jar |
 | **P1** | 音频底层（复用 + 自研 3D） | ~800 行 | 音频模块可独立测试 |
 | **P2** | 协议层 + 配置系统 | ~600 行 | 协议编解码、配置热重载 |
 | **P3** | 服务端 UDP + 距离衰减 | ~700 行 | 服务端可收发音频 |
@@ -19,7 +44,8 @@
 | **P6** | 群组聊天 | ~400 行 | 群组功能 |
 | **P7** | 降噪 + 3D 增强 + 录音 | ~450 行 | 音质提升 |
 | **P8** | 跨加载器互通 + 代理支持 | ~600 行 | 完整互通 |
-| **合计** | | **~4750 行** | |
+| **P9** | Bedrock / Geyser 支持 | ~600 行 | 基岩版接入 |
+| **合计** | | **~5350 行** | |
 
 **P5 结束即满足最初的全部三个需求**（热重载 / UI 改配置 / 服务端单点配置客户端自动同步），
 且已可实际使用。P6 之后是功能增强。
@@ -28,18 +54,22 @@
 
 ## P0 · 工程骨架与 CI
 
-**目标**：五个平台目标能编译出空 jar，CI 跑通。
+**目标**：六个平台目标能编译出空 jar，CI 跑通。
+
+**注意**：本项目位于 `xiaozhi-voice/xiaozhi-voice/` 子目录，
+与同仓库的 `vcconfig/`（SVC addon）是两个独立 Gradle 工程，
+各自有独立的 `settings.gradle` 与 CI job。
 
 | # | 任务 | 交付物 | 依赖 |
 |---|---|---|---|
 | P0-1 | Gradle 多模块骨架（`audio` / `protocol` / `common` / 三平台） | `settings.gradle`、`build.gradle`、`gradle.properties` | — |
-| P0-2 | 版本矩阵与工具链配置 | `build.gradle` 内 `matrix` 闭包 | P0-1 |
+| P0-2 | 版本矩阵与工具链配置（6 个目标） | `build.gradle` 内 `matrix` 闭包 | P0-1 |
 | P0-3 | `settings.gradle` 支持 `-Pskip` 只加载目标模块 | `settings.gradle` | P0-1 |
 | P0-4 | 三平台 mod 元数据 | `fabric.mod.json`、`neoforge.mods.toml`、`mods.toml` | P0-1 |
-| P0-5 | GitHub Actions 矩阵工作流 | `.github/workflows/build.yml` | P0-2 |
-| P0-6 | 验证：5 个目标编译通过 | CI 绿色 | P0-5 |
+| P0-5 | GitHub Actions 矩阵工作流（6 job） | `.github/workflows/build.yml` | P0-2 |
+| P0-6 | 验证：6 个目标编译通过 | CI 绿色 | P0-5 |
 
-**验收**：CI 五个 job 全绿，产出 5 个 jar。
+**验收**：CI 六个 job 全绿，产出 6 个 jar。
 
 **已知坑（从 vcconfig 项目实测得出）**：
 - `plugins {}` 块不支持变量插值 → 用 `buildscript` + `apply plugin`
@@ -49,6 +79,9 @@
 - settings 脚本读 `-P` 参数只能用 `providers.gradleProperty().getOrElse('')`
 - `gradle wrapper` 命令会配置所有子项目，一个模块挂全挂 → CI 直接用 `gradle` 命令
 - `maven.neoforged.net` 部分网络不可达 → 配 `maven.creeperhost.net` 镜像
+- **1.20.1 的 NeoForge**：NeoForge 1.20.1 本身存在，但 ModDevGradle 2.x 主要针对 1.20.2+，
+  1.20.1 可能需要用 ForgeGradle 的 NeoForge 变体或降级 ModDevGradle 版本。
+  P0-6 验证时若失败，降级为 5 个目标。
 
 ---
 
@@ -147,7 +180,7 @@
 | P5-1 | 服务端箱子 GUI 容器 | `common/gui/ConfigContainer.java` | P0-1 |
 | P5-2 | 界面渲染（每项一行 9 格） | `common/gui/ScreenRenderer.java` | P5-1, P2-8 |
 | P5-3 | 点击状态机 | `common/gui/ConfigScreen.java` | P5-2 |
-| P5-4 | 命令注册（`/xzvoice`、`/xzvoice set`、`/xzvoice push`） | 各平台 `*Command.java` | P5-3 |
+| P5-4 | 命令注册（`/xiaozhivoice`、`/xiaozhivoice set`、`/xiaozhivoice push`） | 各平台 `*Command.java` | P5-3 |
 | P5-5 | 配置推送（广播 `ConfigPacket`） | `common/config/ConfigPusher.java` | P2-7, P3-9 |
 | P5-6 | 客户端应用新配置 | `common/client/ConfigApplier.java` | P5-5, P4-1 |
 | P5-7 | 需重连项触发重连 | `common/client/Connection.java` | P5-6 |
@@ -155,7 +188,7 @@
 | P5-9 | 界面内显示生效方式提示 | `ScreenRenderer.java` | P2-8 |
 
 **验收**：
-- OP 用 `/xzvoice` 打开界面，改 `max_voice_distance`，两个客户端立即按新距离衰减
+- OP 用 `/xiaozhivoice` 打开界面，改 `max_voice_distance`，两个客户端立即按新距离衰减
 - 改 `codec`，客户端收到推送并应用（无需退服）
 - 改 `port`，客户端重连到新端口
 - 非 OP 玩家无法打开界面
@@ -203,15 +236,30 @@
 
 ---
 
-## 待确认事项
+## P9 · Bedrock / Geyser 支持
 
-| # | 事项 | 影响 | 状态 |
+基岩版玩家无法装 Java 版 mod，需额外做一个接入层。
+
+| # | 任务 | 交付物 | 依赖 |
 |---|---|---|---|
-| Q1 | **mod 名称**（当前占位 `xiaozhi-voice` / `xzvoice`） | 包名、命令名、仓库名 | ⬜ 待定 |
-| Q2 | **项目许可证**（MIT / Apache-2.0 / GPL） | 是否保留 MC-U-Team 衍生代码 | ⬜ 待定 |
-| Q3 | **仓库**：复用 `xiaozhi-voice` 还是新建 | CI 配置 | ⬜ 待定 |
-| Q4 | 1.20.1 是否需要 NeoForge | SVC 的 1.20.1 无 NeoForge 版，但 NeoForge 1.20.1 本身存在 | ⬜ 待定 |
-| Q5 | 是否需要 Bedrock（Geyser）支持 | 范围 | ⬜ 待定 |
+| P9-1 | Geyser 扩展 | `geyser/` | P3-1 |
+| P9-2 | WebRTC / WebSocket 桥接 | `bridge/` | P9-1 |
+| P9-3 | 基岩版网页语音界面 | `web/` | P9-2 |
+| P9-4 | 位置同步（基岩版 → 服务端） | `bridge/` | P9-3 |
+
+**限制**：基岩版走网页接入，无法使用原生 3D 空间定位，只能做平面播放 + 距离衰减。
+
+---
+
+## 决策记录
+
+| # | 事项 | 决定 | 理由 |
+|---|---|---|---|
+| Q1 | mod 名称 | `xiaozhi-voice` / 命令 `/xiaozhivoice` | 与现有 `xiaozhitpa`、`xiaozhi-server-sleep` 命名一致 |
+| Q2 | 项目许可证 | **MIT** | 最宽松；复用的 Apache-2.0 部分单独保留原许可 |
+| Q3 | 仓库 | 复用 `xiaozhidgg/xiaozhi-voice`，分目录 | 两个项目同仓库但各自独立 Gradle 工程与 CI job |
+| Q4 | 1.20.1 NeoForge | **做**，共 6 个目标 | NeoForge 1.20.1 存在；P0-6 验证失败则降级为 5 个 |
+| Q5 | Bedrock 支持 | 后续再加（P9） | 不阻塞 Java 版开发 |
 
 ---
 
@@ -220,3 +268,4 @@
 | 日期 | 变更 |
 |---|---|
 | 2026-12-08 | 初版，基于 vcconfig（SVC addon）的实测经验编写 |
+| 2026-12-08 | 五项待确认事项全部确定：名称/许可证/仓库/6 目标/Bedrock 延后；新增 P9 阶段 |
