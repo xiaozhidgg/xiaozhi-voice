@@ -18,6 +18,20 @@ base {
     archivesName = "xiaozhi-voice-neoforge-${rootProject.mcVersion}"
 }
 
+// 把依赖模块的类一起打进 jar。
+//
+// 只写 implementation project(':common') 是不够的——那只是编译期依赖，
+// 类文件不会进 jar。产物里会缺 protocol / audio / common 的类，
+// 玩家装上就 NoClassDefFoundError。
+// （common-mc 不用列：它的源码是通过 srcDirs 加进本模块 sourceSet 的，
+//   本来就属于 sourceSets.main.output。）
+tasks.named('jar') {
+    from(project(':protocol').sourceSets.main.output)
+    from(project(':audio').sourceSets.main.output)
+    from(project(':common').sourceSets.main.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 dependencies {
         if (rootProject.versions.moddevgradle) {
             classpath "net.neoforged:moddev-gradle:${rootProject.versions.moddevgradle}"

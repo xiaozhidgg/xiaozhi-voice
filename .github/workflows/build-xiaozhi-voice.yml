@@ -85,6 +85,30 @@ jobs:
             -Pskip=${{ matrix.skip }} \
             --no-daemon --stacktrace
 
+      - name: Verify jar contents
+        # 只验证「能编译」是不够的：依赖模块的类可能没打进 jar，
+        # 产物装上就 NoClassDefFoundError。这里强制检查关键类必须存在。
+        run: |
+          JAR=$(ls ${{ matrix.loader }}/build/libs/xiaozhi-voice-*.jar | head -1)
+          echo "检查: $JAR"
+          unzip -l "$JAR" | tail -2
+          MISSING=0
+          for cls in \
+            com/xiaozhi/voice/protocol/McCodec.class \
+            com/xiaozhi/voice/protocol/Protocol.class \
+            com/xiaozhi/voice/audio/AudioFormat.class \
+            com/xiaozhi/voice/server/VoiceServer.class \
+            com/xiaozhi/voice/server/DistanceFilter.class \
+            com/xiaozhi/voice/client/ClientManager.class \
+            com/xiaozhi/voice/mc/VoiceServerManager.class ; do
+            if ! unzip -l "$JAR" | grep -q "$cls"; then
+              echo "::error::缺少 $cls —— 依赖模块没打进 jar"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" = "1" ]; then exit 1; fi
+          echo "关键类齐全，共 $(unzip -l "$JAR" | grep -c '\.class$') 个 class"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
