@@ -181,8 +181,8 @@
   "screen.xiaozhi_voice.hud.target.SPEAKING_ONLY": "Only while speaking",
   "screen.xiaozhi_voice.hud.target.OFF": "Off",
   "screen.xiaozhi_voice.hud.scale": "Avatar and text scale:",
-  "screen.xiaozhi_voice.hud.move": "Move Voice HUD",
-  "screen.xiaozhi_voice.hud.move_hint": "Drag the avatar or name. The position is saved on release.",
+  "screen.xiaozhi_voice.hud.move": "Move HUD and Captions",
+  "screen.xiaozhi_voice.hud.move_hint": "Drag the avatar or the sample caption. Each position is saved on release.",
   "screen.xiaozhi_voice.hud.reset": "Reset Position",
   "screen.xiaozhi_voice.hud.done": "Done",
   "screen.xiaozhi_voice.hud.group": "Group: %s",
@@ -252,5 +252,8 @@
   "screen.xiaozhi_voice.caption_debug.mic_wait": "Waiting for the final transcript.",
   "screen.xiaozhi_voice.config.blank_auto": "Leave blank to use the game address",
   "screen.xiaozhi_voice.config.blank_auto_ip": "Auto when blank · detected %s",
-  "screen.xiaozhi_voice.config.detect_ip": "Detect and Fill IP"
+  "screen.xiaozhi_voice.config.detect_ip": "Detect and Fill IP",
+  "screen.xiaozhi_voice.hud.reset_avatar": "Reset Avatars",
+  "screen.xiaozhi_voice.hud.reset_caption": "Reset Captions",
+  "screen.xiaozhi_voice.hud.move_caption_sample": "[TestPlayer] Drag this sample caption to move live captions."
 }

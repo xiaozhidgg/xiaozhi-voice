@@ -75,12 +75,11 @@ final class VoiceSkin {
         panelText(gui,opacity,font,Component.literal(text),x,y,color);
     }
     static void panelText(GuiGraphics gui,int opacity,Font font,FormattedCharSequence text,int x,int y,int color) {
-        if (opacity<60) {
-            // A light outline keeps the dark ink readable over the moving game world.
-            for (int dx=-1;dx<=1;dx++) for (int dy=-1;dy<=1;dy++) {
-                if (dx!=0||dy!=0) gui.drawString(font,text,x+dx,y+dy,0xFFF6F1E7,false);
-            }
-        }
+        int labelWidth=font.width(text);
+        if (labelWidth==0) return;
+        // Fade in a small contrast backing instead of painting eight overlapping copies of each glyph.
+        int backingAlpha=Math.max(0,Math.min(200,Math.round((60-opacity)*200F/60F)));
+        if (backingAlpha>0) gui.fill(x-2,y-1,x+labelWidth+2,y+font.lineHeight+1,(backingAlpha<<24)|0xFAF7F0);
         gui.drawString(font,text,x,y,panelInk(color),false);
     }
     private static void widgetLabel(GuiGraphics gui,Component text,int x,int y,int w,int h,boolean active) {

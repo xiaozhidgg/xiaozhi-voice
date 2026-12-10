@@ -181,8 +181,8 @@
   "screen.xiaozhi_voice.hud.target.SPEAKING_ONLY": "仅说话时显示",
   "screen.xiaozhi_voice.hud.target.OFF": "关闭",
   "screen.xiaozhi_voice.hud.scale": "头像和文字缩放：",
-  "screen.xiaozhi_voice.hud.move": "拖动头像位置",
-  "screen.xiaozhi_voice.hud.move_hint": "按住头像或名字拖动，松手后自动保存。",
+  "screen.xiaozhi_voice.hud.move": "拖动头像和字幕",
+  "screen.xiaozhi_voice.hud.move_hint": "按住头像或示例字幕分别拖动，松手后自动保存。",
   "screen.xiaozhi_voice.hud.reset": "恢复默认位置",
   "screen.xiaozhi_voice.hud.done": "完成",
   "screen.xiaozhi_voice.hud.group": "群组：%s",
@@ -252,5 +252,8 @@
   "screen.xiaozhi_voice.caption_debug.mic_wait": "正在等待最后的转写结果。",
   "screen.xiaozhi_voice.config.blank_auto": "留空自动使用游戏地址",
   "screen.xiaozhi_voice.config.blank_auto_ip": "留空自动 · 当前检测到 %s",
-  "screen.xiaozhi_voice.config.detect_ip": "检测并填写 IP"
+  "screen.xiaozhi_voice.config.detect_ip": "检测并填写 IP",
+  "screen.xiaozhi_voice.hud.reset_avatar": "重置头像位置",
+  "screen.xiaozhi_voice.hud.reset_caption": "重置字幕位置",
+  "screen.xiaozhi_voice.hud.move_caption_sample": "[示例玩家] 这是一句示例字幕，按住就能拖动。"
 }

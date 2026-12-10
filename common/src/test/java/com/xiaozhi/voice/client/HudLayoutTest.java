@@ -245,6 +245,25 @@ class HudLayoutTest {
     }
 
     @Test
+    void subtitleAnchorPersistsSeparatelyAndScalesWithWindow(@TempDir Path dir) {
+        var pos=new HudPosition();
+        assertEquals(320,pos.captionCenter(640));
+        assertEquals(302,pos.captionBottom(360));
+        pos.set(24,30);
+        pos.setCaptionAnchor(160,270,640,360);
+        pos.saveIfDirty(dir);
+        var restored=new HudPosition();restored.load(dir);
+        assertEquals(320,restored.captionCenter(1280));
+        assertEquals(540,restored.captionBottom(720));
+        restored.resetCaptionAnchor();restored.saveIfDirty(dir);
+        var reset=new HudPosition();reset.load(dir);
+        assertEquals(24,reset.rawX());
+        assertEquals(30,reset.rawY());
+        assertEquals(640,reset.captionCenter(1280));
+        assertEquals(662,reset.captionBottom(720));
+    }
+
+    @Test
     void saveWithoutChangeDoesNotWrite(@TempDir Path dir) {
         HudPosition pos = new HudPosition();
         pos.load(dir);

@@ -29,6 +29,8 @@ public final class HudPosition {
 
     private int x = DEFAULT_X;
     private int y = DEFAULT_Y;
+    // Normalized screen coordinates (0-10000) keep the subtitle anchor stable on resize.
+    private int captionX = -1, captionBottom = -1;
 
     public enum IdentityDisplay { FACE_AND_NAME, FACE_ONLY, NAME_ONLY }
     private IdentityDisplay identityDisplay = IdentityDisplay.FACE_AND_NAME;
@@ -66,6 +68,8 @@ public final class HudPosition {
 
         x = parseInt(props.getProperty(KEY_X), DEFAULT_X);
         y = parseInt(props.getProperty(KEY_Y), DEFAULT_Y);
+        captionX = readCaptionAnchor(props.getProperty("hud.captionX"));
+        captionBottom = readCaptionAnchor(props.getProperty("hud.captionBottom"));
         IdentityDisplay legacy = Boolean.parseBoolean(props.getProperty(KEY_SHOW_NAMES, "true"))
                 ? IdentityDisplay.FACE_AND_NAME : IdentityDisplay.FACE_ONLY;
         try { identityDisplay = IdentityDisplay.valueOf(props.getProperty("hud.identityDisplay", legacy.name())); }
@@ -85,6 +89,8 @@ public final class HudPosition {
             ClientVoiceSettings.update(configDir, props -> {
                 props.setProperty(KEY_X, String.valueOf(x));
                 props.setProperty(KEY_Y, String.valueOf(y));
+                if(captionX<0||captionBottom<0) { props.remove("hud.captionX"); props.remove("hud.captionBottom"); }
+                else { props.setProperty("hud.captionX",String.valueOf(captionX)); props.setProperty("hud.captionBottom",String.valueOf(captionBottom)); }
                 props.setProperty(KEY_SHOW_NAMES, String.valueOf(showNames()));
                 props.setProperty("hud.identityDisplay", identityDisplay.name());
                 props.setProperty("hud.pinGroupMembers", String.valueOf(pinGroupMembers));
@@ -138,6 +144,21 @@ public final class HudPosition {
     private static int clampScale(int value) { return Math.max(50, Math.min(200, value)); }
     public void setScalePercent(int value) { scalePercent = clampScale(value); dirty = true; }
     public void resetPosition() { set(DEFAULT_X, DEFAULT_Y); }
+    private static int readCaptionAnchor(String text) {
+        int value=parseInt(text,-1);
+        return value<0||value>10_000?-1:value;
+    }
+    private static int normalizeCaptionAnchor(int pixel,int size) {
+        return Math.round(10_000f * Math.max(0,Math.min(pixel,size)) / Math.max(1,size));
+    }
+    public void setCaptionAnchor(int centerX,int bottomY,int screenWidth,int screenHeight) {
+        captionX=normalizeCaptionAnchor(centerX,screenWidth);
+        captionBottom=normalizeCaptionAnchor(bottomY,screenHeight);
+        dirty=true;
+    }
+    public void resetCaptionAnchor() { captionX=captionBottom=-1;dirty=true; }
+    public int captionCenter(int width) { return captionX<0?width/2:Math.round(width*captionX/10_000f); }
+    public int captionBottom(int height) { return captionBottom<0?height-58:Math.round(height*captionBottom/10_000f); }
     public static int clampToScreen(int value, int screen, int extent) { return Math.max(0, Math.min(value, screen - extent)); }
 
     // ── 拖拽 ────────────────────────────────────────────────
