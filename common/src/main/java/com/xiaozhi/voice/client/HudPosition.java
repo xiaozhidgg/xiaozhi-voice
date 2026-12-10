@@ -30,8 +30,12 @@ public final class HudPosition {
     private int x = DEFAULT_X;
     private int y = DEFAULT_Y;
 
-    /** 是否显示名字（可在配置里关掉，只留头像）。 */
-    private boolean showNames = true;
+    public enum IdentityDisplay { FACE_AND_NAME, FACE_ONLY, NAME_ONLY }
+    private IdentityDisplay identityDisplay = IdentityDisplay.FACE_AND_NAME;
+    private boolean pinGroupMembers;
+    public enum TargetDisplay { BADGE, TEXT, SPEAKING_ONLY, OFF }
+    private TargetDisplay targetDisplay = TargetDisplay.BADGE;
+    private int scalePercent = 100;
 
     private boolean loaded;
 
@@ -62,7 +66,14 @@ public final class HudPosition {
 
         x = parseInt(props.getProperty(KEY_X), DEFAULT_X);
         y = parseInt(props.getProperty(KEY_Y), DEFAULT_Y);
-        showNames = Boolean.parseBoolean(props.getProperty(KEY_SHOW_NAMES, "true"));
+        IdentityDisplay legacy = Boolean.parseBoolean(props.getProperty(KEY_SHOW_NAMES, "true"))
+                ? IdentityDisplay.FACE_AND_NAME : IdentityDisplay.FACE_ONLY;
+        try { identityDisplay = IdentityDisplay.valueOf(props.getProperty("hud.identityDisplay", legacy.name())); }
+        catch (IllegalArgumentException ignored) { identityDisplay = legacy; }
+        pinGroupMembers = Boolean.parseBoolean(props.getProperty("hud.pinGroupMembers", "false"));
+        scalePercent = clampScale(parseInt(props.getProperty("hud.scale"), 100));
+        try { targetDisplay = TargetDisplay.valueOf(props.getProperty("hud.targetDisplay", "BADGE")); }
+        catch (IllegalArgumentException ignored) { targetDisplay = TargetDisplay.BADGE; }
     }
 
     /** 保存。只在有改动时写盘。 */
@@ -74,7 +85,11 @@ public final class HudPosition {
             ClientVoiceSettings.update(configDir, props -> {
                 props.setProperty(KEY_X, String.valueOf(x));
                 props.setProperty(KEY_Y, String.valueOf(y));
-                props.setProperty(KEY_SHOW_NAMES, String.valueOf(showNames));
+                props.setProperty(KEY_SHOW_NAMES, String.valueOf(showNames()));
+                props.setProperty("hud.identityDisplay", identityDisplay.name());
+                props.setProperty("hud.pinGroupMembers", String.valueOf(pinGroupMembers));
+                props.setProperty("hud.scale", String.valueOf(scalePercent));
+                props.setProperty("hud.targetDisplay", targetDisplay.name());
             });
             dirty = false;
         } catch (IOException e) {
@@ -105,14 +120,25 @@ public final class HudPosition {
         return HudLayout.clampY(y, screenHeight, count);
     }
 
-    public boolean showNames() {
-        return showNames;
-    }
-
-    public void toggleShowNames() {
-        showNames = !showNames;
+    public boolean showNames() { return identityDisplay != IdentityDisplay.FACE_ONLY; }
+    public boolean showFaces() { return identityDisplay != IdentityDisplay.NAME_ONLY; }
+    public IdentityDisplay identityDisplay() { return identityDisplay; }
+    public void nextIdentityDisplay() {
+        var values = IdentityDisplay.values();
+        identityDisplay = values[(identityDisplay.ordinal() + 1) % values.length];
         dirty = true;
     }
+    public boolean pinGroupMembers() { return pinGroupMembers; }
+    public void togglePinGroupMembers() { pinGroupMembers = !pinGroupMembers; dirty = true; }
+
+    public TargetDisplay targetDisplay() { return targetDisplay; }
+    public void nextTargetDisplay() { targetDisplay = TargetDisplay.values()[(targetDisplay.ordinal()+1)%TargetDisplay.values().length]; dirty = true; }
+    public int scalePercent() { return scalePercent; }
+    public float scale() { return scalePercent / 100f; }
+    private static int clampScale(int value) { return Math.max(50, Math.min(200, value)); }
+    public void setScalePercent(int value) { scalePercent = clampScale(value); dirty = true; }
+    public void resetPosition() { set(DEFAULT_X, DEFAULT_Y); }
+    public static int clampToScreen(int value, int screen, int extent) { return Math.max(0, Math.min(value, screen - extent)); }
 
     // ── 拖拽 ────────────────────────────────────────────────
 

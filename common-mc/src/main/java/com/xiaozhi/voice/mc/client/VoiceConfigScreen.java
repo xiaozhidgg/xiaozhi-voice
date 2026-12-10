@@ -157,12 +157,16 @@ final class VoiceConfigScreen extends Screen {
                 EditBox box = new EditBox(font, left, row, panelWidth, 20, Component.literal(key.displayName()));
                 box.setMaxLength(255);
                 box.setValue(draft);
+                if (key == ConfigKey.VOICE_HOST) {
+                    String ip=voice.detectedVoiceHost();
+                    box.setHint(ip.isEmpty()?text("blank_auto"):text("blank_auto_ip",ip));
+                }
                 box.setEditable(editable);
                 box.setResponder(value -> draft = value);
                 addRenderableWidget(box);
                 if (editable) setInitialFocus(box);
                 if ((key == ConfigKey.VOICE_HOST || key == ConfigKey.VOICE_PUBLIC_PORT) && row + 45 < footer) {
-                    button(text("detect_endpoint"), left, row + 24, panelWidth, editable, () -> {
+                    button(text(key == ConfigKey.VOICE_HOST ? "detect_ip" : "detect_endpoint"), left, row + 24, panelWidth, editable, () -> {
                         String host = voice.detectedVoiceHost();
                         int port = voice.detectedVoicePort();
                         if (key == ConfigKey.VOICE_HOST && !host.isBlank()) {
@@ -188,8 +192,7 @@ final class VoiceConfigScreen extends Screen {
     }
 
     private void button(Component label, int x, int y, int w, boolean active, Runnable run) {
-        Button button = addRenderableWidget(Button.builder(shorten(label, w - 8), b -> run.run())
-                .bounds(x, y, w, 20).build());
+        Button button = addRenderableWidget(VoiceSkin.button(x,y,w,shorten(label,w-8),run));
         button.active = active;
     }
 
@@ -225,22 +228,22 @@ final class VoiceConfigScreen extends Screen {
 
     private void drawPanel(GuiGraphics gui) {
         gui.fill(0, 0, width, height, 0x660B0E14);
-        gui.fill(left - 5, top, left + panelWidth + 5, bottom, 0xF31D2533);
+        VoiceSkin.panel(gui,"panel_server",left-5,top,left+panelWidth+5,bottom,0xF31D2533,voice.clientSettings().panelOpacity());
         int center = width / 2;
-        gui.drawCenteredString(font, selected == null ? title : text("edit", selected.displayName()),
+        VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, selected == null ? title : text("edit", selected.displayName()),
                 center, top + 10, 0xFFFFFFFF);
         if (selected != null) {
-            gui.drawCenteredString(font, selected.key() + " · " + mode(selected).getString(), center, top + 26, 0xFFCCD6EA);
+            VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, selected.key() + " · " + mode(selected).getString(), center, top + 26, 0xFFCCD6EA);
             int y = top + 39;
             for (var line : descriptionLines(selected)) {
                 if (y + 9 >= footer - 26) break;
-                gui.drawCenteredString(font, line, center, y, 0xFFCCD6EA);
+                VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, line, center, y, 0xFFCCD6EA);
                 y += 11;
             }
         } else if (!values.isEmpty()) {
-            gui.drawCenteredString(font, (page + 1) + " / " + totalPages, center, footer - 17, 0xFFCCD6EA);
+            VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, (page + 1) + " / " + totalPages, center, footer - 17, 0xFFCCD6EA);
         }
-        if (status != null) gui.drawCenteredString(font, shorten(status, panelWidth), center, bottom - 12, statusColor);
+        if (status != null) VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, shorten(status, panelWidth), center, bottom - 12, statusColor);
     }
 
     @Override

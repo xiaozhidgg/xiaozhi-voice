@@ -27,8 +27,17 @@ public record ConfigSnapshot(
         boolean forceVoiceChat,
         boolean allowPings,
         String attenuationModel,
-        String activationMode
+        String activationMode,
+        boolean voiceAutoDetectOnFailure
 ) {
+    public ConfigSnapshot(int protocolVersion,int voicePort,String voiceHost,double maxVoiceDistance,
+                          double whisperDistance,double broadcastRange,String codec,int mtuSize,boolean enableGroups,
+                          boolean allowRecording,int keepAlive,boolean spectatorInteraction,boolean forceVoiceChat,
+                          boolean allowPings,String attenuationModel,String activationMode) {
+        this(protocolVersion,voicePort,voiceHost,maxVoiceDistance,whisperDistance,broadcastRange,codec,mtuSize,
+                enableGroups,allowRecording,keepAlive,spectatorInteraction,forceVoiceChat,allowPings,
+                attenuationModel,activationMode,false);
+    }
 
     /**
      * 序列化。
@@ -54,6 +63,7 @@ public record ConfigSnapshot(
         // 新增字段一律加在末尾，保持与 decode 和 record 声明顺序一致
         buf.writeString(attenuationModel);
         buf.writeString(activationMode);
+        if (voiceAutoDetectOnFailure) buf.writeBoolean(true);
     }
 
     public static ConfigSnapshot decode(PacketBuffer buf) {
@@ -73,7 +83,8 @@ public record ConfigSnapshot(
                 buf.readBoolean(),
                 buf.readBoolean(),
                 buf.readString(),
-                buf.readString()
+                buf.readString(),
+                buf.readableBytes() > 0 && buf.readBoolean()
         );
     }
 

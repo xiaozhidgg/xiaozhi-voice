@@ -74,6 +74,7 @@ public class VoiceClient {
     private Thread receiver;
 
     private volatile long lastReceiveTime;
+    private volatile long authNonce;
     private final AtomicLong audioReceived = new AtomicLong();
     private final AtomicLong audioQueueDrops = new AtomicLong();
     private final AtomicLong staleAudioDrops = new AtomicLong();
@@ -119,8 +120,8 @@ public class VoiceClient {
         this.lastReceiveTime = System.currentTimeMillis();
 
         // 发认证
-        long nonce = System.nanoTime();
-        UdpAuthPacket auth = new UdpAuthPacket(Protocol.VERSION, playerId, secret, nonce);
+        authNonce = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+        UdpAuthPacket auth = new UdpAuthPacket(Protocol.VERSION, playerId, secret, authNonce);
         sendPlain(auth);
 
         receiver = new Thread(this::receiveLoop, "xiaozhi-voice-udp-client");
@@ -175,6 +176,7 @@ public class VoiceClient {
             try {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 socket.receive(packet);
+                if (!packet.getSocketAddress().equals(serverAddress)) continue;
                 byte[] data = java.util.Arrays.copyOf(packet.getData(), packet.getLength());
                 handleDatagram(data);
             } catch (IOException e) {
@@ -213,11 +215,18 @@ public class VoiceClient {
             return;
         }
 
+        if (flag == FLAG_PLAIN) {
+            // Only the nonce-matched ACK is accepted unencrypted. Caption audio comes from encrypted packets only.
+            if (packet instanceof UdpAuthAckPacket ack && state.get() == State.AUTHENTICATING && ack.nonce() == authNonce) {
+                lastReceiveTime = System.currentTimeMillis();
+                handleAuthAck(ack);
+            }
+            return;
+        }
+        if (state.get() != State.CONNECTED) return;
         lastReceiveTime = System.currentTimeMillis();
 
-        if (packet instanceof UdpAuthAckPacket ack) {
-            handleAuthAck(ack);
-        } else if (packet instanceof UdpSoundPacket sound) {
+        if (packet instanceof UdpSoundPacket sound) {
             if (state.get() == State.CONNECTED) {
                 audioReceived.incrementAndGet();
                 // 队列满时丢弃最旧的包——语音场景下新数据比旧数据重要

@@ -7,6 +7,8 @@ import com.xiaozhi.voice.audio.opus.LwjglOpusDecoder;
 import com.xiaozhi.voice.audio.spatial.Attenuation;
 import com.xiaozhi.voice.audio.spatial.SpatialAudioEngine;
 import com.xiaozhi.voice.audio.util.AudioUtil;
+import com.xiaozhi.voice.client.caption.CaptionSettings;
+import com.xiaozhi.voice.client.caption.LiveCaptions;
 import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
 import com.xiaozhi.voice.protocol.data.PlayerVoiceState;
 import com.xiaozhi.voice.protocol.data.VoiceGroup;
@@ -121,9 +123,17 @@ public class ClientManager {
     private final HudPosition hudPosition = new HudPosition();
     private volatile byte[] secret;
     private volatile InetSocketAddress voiceAddress;
+    private InetSocketAddress voiceFallback;
+    private int advertisedVoicePort;
+    private boolean fallbackAttempted;
 
     // 音频资源
     private SpatialAudioEngine audioEngine;
+    private LiveCaptions captions;
+    private volatile LiveCaptions captionMicTest;
+    private volatile boolean captionMicActive;
+    private long captionMicDeadline;
+    private String liveOutputDevice = "";
     private OpusDecoder decoder;
     private Microphone microphone;
     private MicRecorder recorder;
@@ -131,8 +141,7 @@ public class ClientManager {
     // 说话状态
     private volatile boolean talking;
     private volatile boolean whispering;
-    /** 自己对别人的静音列表（本地静音，服务端不知道）。 */
-    private final Map<UUID, Boolean> localMuted = new ConcurrentHashMap<>();
+
 
     // 定时
     private long lastKeepAlive;
@@ -163,12 +172,18 @@ public class ClientManager {
         hudPosition.load(env.configDir());
         try { localSettings.load(env.configDir()); }
         catch (IOException e) { LOG.warn("读取客户端语音配置失败: {}", e.toString()); }
+        refreshCaptions();
         try {
             // 配置可能还没下发，先用线性；onConfig 到了再换成服务端指定的模型
-            audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
+            try { audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR, localSettings.outputDevice()); liveOutputDevice = localSettings.outputDevice(); }
+            catch (RuntimeException invalidDevice) {
+                if (localSettings.outputDevice().isEmpty()) throw invalidDevice;
+                audioEngine = SpatialAudioEngine.create(Attenuation.LINEAR);
+                env.notifyPlayer("语音输出设备不可用，已使用默认设备");
+            }
             audioEngine.setPlayerGain(localSettings::playbackMultiplier);
             decoder = new LwjglOpusDecoder();
-            microphone = new Microphone(null);  // null = 默认设备
+            microphone = new Microphone(localSettings.inputDevice().isEmpty() ? null : localSettings.inputDevice());
             recorder = new MicRecorder(microphone, this::onMicPacket);
             recorder.setInputVolume(localSettings.microphoneVolume());
             refreshMicMeter();
@@ -182,10 +197,12 @@ public class ClientManager {
 
     /** 玩家退服时调用。 */
     public void shutdown() {
+        closeCaptionMicTest();
         setMicrophoneTest(false);
         saveClientSettings();
         disconnectVoice();
         shutdownAudio();
+        if (captions != null) { captions.close(); captions = null; }
         config = null;
         adminConfigSupported = false;
         groupInvitesSupported = false;
@@ -198,6 +215,8 @@ public class ClientManager {
         latestGroupList = null;
         latestGroupUpdate = null;
         voiceAddress = null;
+        resetVoiceFallback();
+        advertisedVoicePort = 0;
         secret = null;
         nextReconnectAt = 0;
         reconnectDelay = RECONNECT_BASE_MS;
@@ -280,19 +299,10 @@ public class ClientManager {
         if (local == null) {
             return;
         }
-        String host;
-        try { host = (String) com.xiaozhi.voice.protocol.data.ConfigKey.VOICE_HOST.validate(welcome.voiceHost()); }
-        catch (IllegalArgumentException bad) { connectionFailed("无法解析语音主机：请填写域名或 IP"); return; }
-        if (host.isEmpty()) {
-            // 未指定则用 MC 连接的主机
-            InetSocketAddress mcAddr = env.mcServerAddress();
-            if (mcAddr == null) {
-                connectionFailed("无法解析语音主机：游戏连接地址不可用");
-                return;
-            }
-            host = mcAddr.getHostString();
-        }
-        voiceAddress = new InetSocketAddress(host, welcome.voicePort());
+        if (advertisedVoicePort!=welcome.voicePort()) resetVoiceFallback();
+        advertisedVoicePort=welcome.voicePort();
+        selectEndpoint(welcome.voiceHost(),advertisedVoicePort);
+        if(voiceAddress==null){connectionFailed("无法解析语音主机：请填写域名或 IP");return;}
         LOG.info("语音服务器地址: {}", voiceAddress);
 
         // 密钥通常紧跟其后到达，若已到达则直接连
@@ -322,15 +332,24 @@ public class ClientManager {
 
         if (old == null) {
             LOG.info("已接收服务端配置");
+            // Welcome may precede the first config push; retry an unresolved primary once policy arrives.
+            if (newConfig.voiceAutoDetectOnFailure() && state == State.FAILED && "bad_address".equals(diagnosticReason))
+                scheduleReconnect(0);
             return;
         }
 
         // 端口或地址变了 → 需要重连
+        boolean fallbackPolicyChanged = newConfig.voiceAutoDetectOnFailure() != old.voiceAutoDetectOnFailure();
         boolean endpointChanged = newConfig.voicePort() != old.voicePort()
-                || !newConfig.voiceHost().equals(old.voiceHost());
+                || !newConfig.voiceHost().equals(old.voiceHost())
+                || fallbackPolicyChanged && (voiceFallback!=null || state==State.FAILED);
+        if (fallbackPolicyChanged && !endpointChanged) resetVoiceFallback();
         if (endpointChanged) {
             env.notifyPlayer("语音服务器地址已变更，正在重连...");
-            updateEndpoints(newConfig);
+            resetVoiceFallback();
+            advertisedVoicePort=newConfig.voicePort();
+            selectEndpoint(newConfig.voiceHost(),advertisedVoicePort);
+            secret=null;
             disconnectVoice();
             scheduleReconnect(0);
             return;
@@ -360,18 +379,18 @@ public class ClientManager {
         // 服务端已经在转发时按状态过滤了
     }
 
-    private void updateEndpoints(ConfigSnapshot cfg) {
-        String host;
-        try { host = (String) com.xiaozhi.voice.protocol.data.ConfigKey.VOICE_HOST.validate(cfg.voiceHost()); }
-        catch (IllegalArgumentException bad) { voiceAddress = null; diagnosticReason = "bad_address"; return; }
-        if (host.isEmpty()) {
-            InetSocketAddress mc = env.mcServerAddress();
-            if (mc != null) {
-                host = mc.getHostString();
-            }
-        }
-        voiceAddress = new InetSocketAddress(host, cfg.voicePort());
+    private void resetVoiceFallback() { voiceFallback=null;fallbackAttempted=false; }
+
+    private void selectEndpoint(String advertised,int port) {
+        if (voiceFallback!=null) { voiceAddress=voiceFallback;return; }
+        try { voiceAddress=VoiceEndpoint.primary(advertised,env.mcServerAddress(),port); }
+        catch(IllegalArgumentException invalid){voiceAddress=null;diagnosticReason="bad_address";}
     }
+
+    public String detectedGameIp() { return VoiceEndpoint.numericIp(env.mcServerAddress()); }
+    public String activeVoiceIp() { return VoiceEndpoint.numericIp(voiceAddress); }
+    public int activeVoicePort() { return advertisedVoicePort; }
+    public boolean usingVoiceFallback() { return voiceFallback!=null; }
 
     private void rebuildDecoder() {
         if (decoder != null) {
@@ -413,6 +432,7 @@ public class ClientManager {
     }
 
     private void disconnectVoice() {
+        if (captions != null) captions.reset();
         if (recorder != null && recorder.isRecording()) {
             recorder.stop();
             talking = false;
@@ -431,10 +451,23 @@ public class ClientManager {
     }
 
     private void connectionFailed(String message) {
+        boolean eligible = message.contains("解析") || message.contains("超时") || message.equals("无法连接语音服务");
+        var currentConfig=config;
+        var candidate = eligible && currentConfig!=null && currentConfig.voiceAutoDetectOnFailure() && !fallbackAttempted
+                ? VoiceEndpoint.fallback(env.mcServerAddress(),voiceAddress,advertisedVoicePort) : null;
         disconnectVoice();
         state = State.FAILED;
         secret = null;
         diagnosticReason = message.contains("解析") ? "bad_address" : message.contains("认证超时") ? "udp_timeout" : "link_failed";
+        if(candidate!=null) {
+            fallbackAttempted=true;
+            voiceFallback=candidate;
+            voiceAddress=candidate;
+            env.notifyPlayer("语音连接失败，已检测并改用游戏 IP 重试："+VoiceEndpoint.numericIp(candidate));
+            scheduleReconnect(0);
+            return;
+        }
+        if(voiceFallback!=null)voiceFallback=null;
         env.notifyError(message);
         scheduleReconnect(reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
@@ -465,6 +498,7 @@ public class ClientManager {
         if (localSettings.debug() && (lastDiagnosticsLog == 0 || now - lastDiagnosticsLog >= 5_000)) {
             lastDiagnosticsLog = now;
             LOG.info("[VoiceDebug] {}", diagnostics());
+            if (captions != null) LOG.info("[CaptionDebug] {}", captionDiagnostics());
         }
 
         if (state != State.CONNECTED) {
@@ -547,7 +581,7 @@ public class ClientManager {
             return;
         }
         // 本地静音
-        if (hearingDisabled || Boolean.TRUE.equals(localMuted.get(sound.speakerId()))) {
+        if (hearingDisabled || isLocalMuted(sound.speakerId())) {
             return;
         }
         PlayerView speaker = sound.fromGroup() ? null : env.playerById(sound.speakerId());
@@ -555,6 +589,11 @@ public class ClientManager {
         if (position == null) {
             if (localSettings.debug()) sourcesMissing++;
             return;
+        }
+        CaptionSettings.Channel channel = CaptionSettings.Channel.of(sound.fromGroup(), sound.whisper());
+        if (captions != null && !microphoneTest && !playerId.equals(sound.speakerId()) &&
+                (sound.fromGroup() ? audioEngine.groupGain(sound.speakerId()) : audioEngine.effectiveGain(sound.speakerId(),position,sound.maxDistance())) > 0) {
+            captions.audio(sound.speakerId(),channel,sound.opusData());
         }
         byte[] pcm = decoder.decode(sound.opusData());
         lastHeard.put(sound.speakerId(), System.currentTimeMillis());
@@ -641,6 +680,11 @@ public class ClientManager {
     private void onMicPacket(byte[] opus) {
         VoiceClient link = voiceClient;
         if (microphoneTest) {
+            LiveCaptions trial = captionMicTest;
+            if (captionMicActive && trial != null && !microphoneMuted) {
+                trial.audio(playerId, CaptionSettings.Channel.NEARBY, opus);
+                return;
+            }
             Monitor active = monitor;
             if (active == Monitor.LOCAL) {
                 if (!localMonitor.offer(opus)) { localMonitor.poll(); localMonitor.offer(opus); }
@@ -660,6 +704,110 @@ public class ClientManager {
     }
 
     public ClientVoiceSettings clientSettings() { return localSettings; }
+    public List<LiveCaptions.Line> captionLines() { return captions == null ? List.of() : captions.lines(); }
+    public LiveCaptions.Status captionStatus() { return captions == null ? LiveCaptions.Status.OFF : captions.status(); }
+    public LiveCaptions.Diagnostics captionDiagnostics() { return captions == null ? LiveCaptions.Diagnostics.OFF : captions.diagnostics(); }
+    public boolean captionMicActive() { return captionMicActive; }
+    public boolean hasCaptionMicTest() { return captionMicTest != null; }
+    public List<LiveCaptions.Line> captionMicLines() {
+        var trial=captionMicTest;
+        return trial==null?List.of():trial.lines();
+    }
+    public LiveCaptions.Diagnostics captionMicDiagnostics() {
+        var trial=captionMicTest;
+        return trial==null?captionDiagnostics():trial.diagnostics();
+    }
+    public String captionTestName() {
+        var self=env.localPlayer();
+        return self==null?shortId(playerId):self.name();
+    }
+    public boolean startCaptionMicTest() {
+        var config=localSettings.captions();
+        if (!config.ready() || microphoneMuted || recorder==null || microphone==null
+                || microphone.getMixerName()==null || localSettings.microphoneVolume()==0) return false;
+        closeCaptionMicTest();
+        setMicrophoneTest(false);
+        try { captionMicTest=new LiveCaptions(config.appId(),config.apiKey()); }
+        catch (RuntimeException | LinkageError failure) { return false; }
+        calibration=null;
+        captionMicActive=true;
+        captionMicDeadline=clock.getAsLong()+20_000;
+        // Same input level and VAD as normal speech, with pre-roll so the first word can be tested.
+        recorder.setVadThresholdDb("VOICE_ACTIVITY".equals(effectiveActivation())?localSettings.activationThresholdDb():0);
+        recorder.setPrerollEnabled(true);
+        if (setMicrophoneTest(true)) return true;
+        closeCaptionMicTest();
+        return false;
+    }
+    public void stopCaptionMicCapture() {
+        if (!captionMicActive) return;
+        captionMicActive=false;
+        if (captionMicTest != null) captionMicTest.finishInput();
+        setMicrophoneTest(false);
+    }
+    public void closeCaptionMicTest() {
+        stopCaptionMicCapture();
+        var trial=captionMicTest;
+        captionMicTest=null;
+        if (trial!=null)trial.close();
+    }
+    public void refreshCaptions() {
+        if (captions != null) { captions.close(); captions = null; }
+        var settings=localSettings.captions();
+        if (settings.enabled() && settings.ready()) {
+            try {
+                captions = new LiveCaptions(settings.appId(), settings.apiKey());
+                captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
+            } catch (RuntimeException | LinkageError error) { env.notifyError("实时字幕初始化失败"); }
+        }
+    }
+    public void setMasterVolume(int value) {
+        localSettings.setMasterVolume(value);
+        if (captions != null) captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
+    }
+    public void setPlayerVolume(UUID id,int value) {
+        localSettings.setPlayerVolume(id,value);
+        if (captions != null) captions.mute(id,value == 0 || isLocalMuted(id));
+    }
+
+    public List<String> inputDevices() { return Microphone.listDevices().stream().distinct().toList(); }
+    public List<String> outputDevices() {
+        try { return com.xiaozhi.voice.audio.spatial.AlContext.outputDevices(); }
+        catch (RuntimeException | LinkageError e) { LOG.debug("无法列出语音输出设备", e); return List.of(); }
+    }
+    public String activeOutputDevice() { return liveOutputDevice; }
+    public String activeInputDevice() { return microphone == null ? null : microphone.getMixerName(); }
+    public boolean selectInputDevice(String name) {
+        if (!name.isEmpty() && !inputDevices().contains(name)) return false;
+        Microphone next = new Microphone(name.isEmpty() ? null : name);
+        if (!name.isEmpty() && !name.equals(next.getMixerName())) { next.close(); return false; }
+        MicRecorder capture;
+        try { capture = new MicRecorder(next, this::onMicPacket); }
+        catch (RuntimeException | LinkageError e) { next.close(); return false; }
+        setMicrophoneTest(false);
+        if (recorder != null) recorder.close();
+        if (microphone != null) microphone.close();
+        microphone = next;
+        recorder = capture;
+        talking = false;
+        capture.setInputVolume(localSettings.microphoneVolume());
+        refreshMicMeter();
+        localSettings.setInputDevice(name);
+        return true;
+    }
+    public boolean selectOutputDevice(String name) {
+        if (!name.isEmpty() && !outputDevices().contains(name)) return false;
+        SpatialAudioEngine next;
+        try { next = SpatialAudioEngine.create(audioEngine == null ? Attenuation.LINEAR : audioEngine.attenuation(), name); }
+        catch (RuntimeException | LinkageError e) { LOG.warn("切换语音输出失败", e); return false; }
+        setMicrophoneTest(false);
+        if (audioEngine != null) audioEngine.close();
+        audioEngine = next;
+        audioEngine.setPlayerGain(localSettings::playbackMultiplier);
+        liveOutputDevice = name;
+        localSettings.setOutputDevice(name);
+        return true;
+    }
 
     public void setMicrophoneVolume(int percent) {
         localSettings.setMicrophoneVolume(percent);
@@ -707,6 +855,11 @@ public class ClientManager {
             if (talking) { talking = false; reportState(); }
             recorder.start();
         } else {
+            // Other microphone tools or a disconnect can stop the test as well.
+            if (captionMicActive) {
+                captionMicActive=false;
+                if(captionMicTest!=null)captionMicTest.finishInput();
+            }
             monitor = Monitor.NONE;
             monitorToken = 0;
             if (recorder != null) recorder.stop();
@@ -755,7 +908,7 @@ public class ClientManager {
     public String detectedVoiceHost() {
         var link = voiceClient;
         var current = link != null && link.isConnected() ? link.serverAddress() : env.mcServerAddress();
-        return current == null ? "" : current.getHostString();
+        return VoiceEndpoint.numericIp(current);
     }
     public int detectedVoicePort() {
         var link = voiceClient;
@@ -768,6 +921,7 @@ public class ClientManager {
         microphoneMuted = !microphoneMuted;
         if (recorder != null) recorder.discardPreroll();
         if (microphoneMuted) {
+            stopCaptionMicCapture();
             if (monitor == Monitor.SERVER) setMicrophoneTest(false);
             if (!microphoneTest && recorder != null) recorder.stop();
             talking = false;
@@ -775,10 +929,12 @@ public class ClientManager {
     }
     public void toggleHearingDisabled() {
         hearingDisabled = !hearingDisabled;
+        if (captions != null) captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
         if (hearingDisabled && audioEngine != null) audioEngine.clearSources();
     }
 
     private void serviceMicrophoneTools(long now) {
+        if (captionMicActive && now>=captionMicDeadline) stopCaptionMicCapture();
         var link = voiceClient;
         if (link != null) link.drainLoopback(frame -> {
             var packet = frame.packet();
@@ -831,18 +987,17 @@ public class ClientManager {
 
     /** 手动切换自己的静音（本地表现，仍会发送音频）。 */
     public void setLocalMuted(UUID speakerId, boolean muted) {
+        localSettings.setMuted(speakerId, muted);
+        if (captions != null) captions.mute(speakerId,muted || localSettings.playerVolume(speakerId) == 0);
         if (muted) {
-            localMuted.put(speakerId, true);
-            if (audioEngine != null) {
-                audioEngine.remove(speakerId);
-            }
-        } else {
-            localMuted.remove(speakerId);
+            lastHeard.remove(speakerId);
+            if (audioEngine != null) audioEngine.remove(speakerId);
         }
+        saveClientSettings();
     }
 
     public boolean isLocalMuted(UUID speakerId) {
-        return Boolean.TRUE.equals(localMuted.get(speakerId));
+        return localSettings.isMuted(speakerId);
     }
 
     /** 上报自身语音状态到服务端。 */
@@ -992,9 +1147,7 @@ public class ClientManager {
      * <p>为什么要"自己的头像常驻"：不然你不说话时整个 HUD 消失，
      * 想拖都找不到把手。
      *
-     * <p>只列最近说过话的人 —— 客户端只知道谁发过音频包，
-     * 不知道"附近有谁但没说话"。要显示那些得让服务端下发玩家列表，
-     * 那是另一个量级的改动。
+     * <p>可选常驻当前群员；组外玩家仍仅在近期说话时出现。
      */
     public record SpeakerEntry(UUID uuid, String name, boolean speaking, boolean isSelf) {
     }
@@ -1008,14 +1161,16 @@ public class ClientManager {
         String selfName = self != null ? self.name() : shortId(playerId);
         out.add(new SpeakerEntry(playerId, selfName, talking, true));
 
-        // 最近说过话的其他人
-        for (UUID id : activeSpeakers(16)) {
-            if (id.equals(playerId)) {
-                continue;
-            }
+        var ids = new java.util.LinkedHashSet<UUID>();
+        var group = currentGroup;
+        if (hudPosition.pinGroupMembers() && group != null) ids.addAll(group.members());
+        var active = activeSpeakers(16);
+        ids.addAll(active);
+        ids.remove(playerId);
+        for (UUID id : ids) {
             PlayerView view = env.playerById(id);
-            out.add(new SpeakerEntry(id,
-                    view != null ? view.name() : shortId(id), true, false));
+            out.add(new SpeakerEntry(id, view != null ? view.name() : shortId(id),
+                    active.contains(id) && !isLocalMuted(id) && !hearingDisabled, false));
         }
         return out;
     }

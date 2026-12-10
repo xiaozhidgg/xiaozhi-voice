@@ -78,6 +78,52 @@ class ClientVoiceSettingsTest {
         assertEquals(0, observation.unresolvedGaps());
     }
 
+    @Test void deviceAndMutePreferencesPersistWithoutOverwritingIndividualVolume() throws Exception {
+        var settings = new ClientVoiceSettings();
+        UUID other = UUID.randomUUID();
+        settings.setInputDevice("USB Microphone");
+        settings.setOutputDevice("Headphones");
+        settings.setPlayerVolume(other, 135);
+        settings.setMuted(other, true);
+        assertTrue(settings.save(dir));
+        var reloaded = new ClientVoiceSettings();
+        reloaded.load(dir);
+        assertEquals("USB Microphone",reloaded.inputDevice());
+        assertEquals("Headphones",reloaded.outputDevice());
+        assertTrue(reloaded.isMuted(other));
+        reloaded.setMuted(other,false);
+        assertEquals(135,reloaded.playerVolume(other));
+        assertFalse(reloaded.isMuted(other));
+    }
+
+    @Test void legacyClientOnlyEndpointDoesNotOverrideServerSettings() throws Exception {
+        Files.writeString(dir.resolve("xiaozhi-voice-client.properties"),"voice.hostOverride=127.0.0.9\nvoice.autoDetectOnFailure=true\n");
+        var settings=new ClientVoiceSettings();settings.load(dir);
+        settings.setMasterVolume(75);
+        assertTrue(settings.save(dir));
+        var stored=ClientVoiceSettings.read(dir);
+        assertFalse(stored.containsKey("voice.hostOverride"));
+        assertFalse(stored.containsKey("voice.autoDetectOnFailure"));
+    }
+
+    @Test void panelOpacityPersistsAndPreservesOriginalTextureAlpha() throws Exception {
+        var settings = new ClientVoiceSettings();
+        settings.load(dir);
+        assertEquals(100, settings.panelOpacity());
+        settings.setPanelOpacity(45);
+        assertTrue(settings.save(dir));
+        var restored = new ClientVoiceSettings();
+        restored.load(dir);
+        assertEquals(45, restored.panelOpacity());
+        restored.setPanelOpacity(-10);
+        assertEquals(0,restored.panelOpacity());
+        restored.setPanelOpacity(110);
+        assertEquals(100,restored.panelOpacity());
+        assertEquals(0xF01A2232,ClientVoiceSettings.panelColor(0xF01A2232,100));
+        assertEquals(0x781A2232,ClientVoiceSettings.panelColor(0xF01A2232,50));
+        assertEquals(0x001A2232,ClientVoiceSettings.panelColor(0xF01A2232,0));
+    }
+
     @Test void levelReflectsGainAndSaturatesWithoutWraparound() {
         byte[] halfScale = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
                 .putShort((short) 16384).putShort((short) -16384).array();

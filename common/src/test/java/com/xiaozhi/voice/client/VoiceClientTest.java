@@ -78,6 +78,24 @@ class VoiceClientTest {
     }
 
     @Test
+    void ignoresWrongNonceAndNeverQueuesUnencryptedSound() throws Exception {
+        client = new VoiceClient(playerId);
+        client.connect(server.address(), KEY);
+        UdpAuthPacket auth = server.awaitAuth(2000);
+        assertNotNull(auth);
+        server.replyAuthOk(auth.nonce() ^ 1L);
+        Thread.sleep(80);
+        assertEquals(VoiceClient.State.AUTHENTICATING, client.state());
+        server.replyAuthOk(auth.nonce());
+        awaitState(client, VoiceClient.State.CONNECTED, 2000);
+        UUID speaker = UUID.randomUUID();
+        server.sendPlain(new UdpSoundPacket(speaker,1,new byte[]{5},0,48,false,false));
+        assertNull(awaitSound(client,150));
+        server.sendSound(speaker,2,new byte[]{5},0,48);
+        assertNotNull(awaitSound(client,2000));
+    }
+
+    @Test
     void failedAuthBecomesFailed() throws Exception {
         client = new VoiceClient(playerId);
         client.connect(server.address(), KEY);

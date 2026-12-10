@@ -4,7 +4,6 @@ import com.xiaozhi.voice.audio.util.AudioUtil;
 import com.xiaozhi.voice.client.ClientManager;
 import com.xiaozhi.voice.client.ClientVoiceSettings;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -18,7 +17,9 @@ import java.util.function.IntConsumer;
 /** Client-only controls. No setting on this screen is sent to the server. */
 public final class VoiceClientSettingsScreen extends Screen {
     private static final String KEY = "screen.xiaozhi_voice.client.";
-    private enum Tab { SETTINGS, VOLUME, TEST, DEBUG }
+    private enum Tab { SETTINGS, APPEARANCE, VOLUME, TEST, DEBUG }
+    private enum Subpage { MAIN, DEVICES, HUD }
+    private Subpage subpage = Subpage.MAIN;
     private record Player(UUID id, String name) { }
 
     private final Screen parent;
@@ -51,6 +52,11 @@ public final class VoiceClientSettingsScreen extends Screen {
         content = top + 56;
         footer = top + panelHeight - 28;
         addRenderableOnly((gui, x, y, partial) -> panel(gui));
+        if (subpage != Subpage.MAIN) {
+            if (subpage == Subpage.DEVICES) buildDevices(); else buildHud();
+            button(text("back_general"),left + panelWidth - 108,footer,108,this::onClose);
+            return;
+        }
         int tabWidth = (panelWidth - (Tab.values().length - 1) * 4) / Tab.values().length;
         applyCalibration = null;
         for (Tab target : Tab.values()) {
@@ -60,6 +66,7 @@ public final class VoiceClientSettingsScreen extends Screen {
         }
         switch (tab) {
             case SETTINGS -> buildSettings();
+            case APPEARANCE -> addRenderableWidget(new PanelOpacitySlider(content));
             case VOLUME -> buildVolume();
             case TEST -> buildTest();
             case DEBUG -> buildDebug();
@@ -68,7 +75,7 @@ public final class VoiceClientSettingsScreen extends Screen {
     }
 
     private static String tabKey(Tab target) {
-        return switch (target) { case SETTINGS -> "general"; case VOLUME -> "volume"; case TEST -> "test"; case DEBUG -> "debug"; };
+        return switch (target) { case SETTINGS -> "general"; case APPEARANCE -> "appearance"; case VOLUME -> "volume"; case TEST -> "test"; case DEBUG -> "debug"; };
     }
 
     private void open(Tab target) {
@@ -89,11 +96,57 @@ public final class VoiceClientSettingsScreen extends Screen {
             changed();
             rebuild();
         });
+        int third = (panelWidth-8)/3;
+        int row = "VOICE_ACTIVITY".equals(voice.effectiveActivation()) ? content + 106 : content + 65;
+        button(text("devices"),left,row,third,() -> openSubpage(Subpage.DEVICES));
+        button(VoiceHudEditScreen.text("settings"),left+third+4,row,third,() -> openSubpage(Subpage.HUD));
+        button(VoiceCaptionScreen.text("title"),left+2*(third+4),row,third,() -> minecraft.setScreen(new VoiceCaptionScreen(this,voice)));
+    }
+
+    private final class PanelOpacitySlider extends VoiceSkin.Slider {
+        PanelOpacitySlider(int y) {
+            super(VoiceClientSettingsScreen.this.left,y,VoiceClientSettingsScreen.this.panelWidth,20,
+                    Component.empty(),settings.panelOpacity()/100.0);
+            updateMessage();
+        }
+        private int percent() { return (int)Math.round(value*100); }
+        @Override protected void updateMessage() { setMessage(text("panel_opacity",percent())); }
+        @Override protected void applyValue() { settings.setPanelOpacity(percent()); changed(); }
+    }
+
+    private void openSubpage(Subpage next) { subpage = next; notice = Component.empty(); rebuild(); }
+
+    private void buildDevices() {
+        int half = (panelWidth-4)/2;
+        button(text("choose_input"),left,content+28,half,
+                () -> minecraft.setScreen(new VoiceDeviceScreen(this,voice,true)));
+        button(text("choose_output"),left+half+4,content+28,half,
+                () -> minecraft.setScreen(new VoiceDeviceScreen(this,voice,false)));
+        button(text("test"),left,content+83,panelWidth,() -> { subpage = Subpage.MAIN; open(Tab.TEST); });
+    }
+
+    private void buildHud() {
+        var hud = voice.hudPosition();
+        button(Component.translatable("screen.xiaozhi_voice.hud.identity",
+                        VoiceHudEditScreen.text("identity."+hud.identityDisplay().name())),left,content,panelWidth,() -> {
+            hud.nextIdentityDisplay(); voice.saveHudPosition(); rebuild();
+        });
+        button(VoiceHudEditScreen.text(hud.pinGroupMembers()?"pin_group_on":"pin_group_off"),left,content+23,panelWidth,() -> {
+            hud.togglePinGroupMembers(); voice.saveHudPosition(); rebuild();
+        });
+        button(VoiceHudEditScreen.text("target_mode").copy().append(VoiceHudEditScreen.text("target."+hud.targetDisplay().name())),
+                left,content+46,panelWidth,() -> { hud.nextTargetDisplay(); voice.saveHudPosition(); rebuild(); });
+        addRenderableWidget(new VoiceSkin.Slider(left,content+69,panelWidth,20,Component.empty(),(hud.scalePercent()-50)/150.0) {
+            { updateMessage(); }
+            @Override protected void updateMessage() { setMessage(VoiceHudEditScreen.text("scale").copy().append(" "+(50+(int)Math.round(value*150))+"%")); }
+            @Override protected void applyValue() { hud.setScalePercent(50+(int)Math.round(value*150)); changed(); }
+        });
+        button(VoiceHudEditScreen.text("move"),left,content+92,panelWidth,() -> minecraft.setScreen(new VoiceHudEditScreen(this,voice)));
     }
 
     private void buildVolume() {
         slider(left, content, panelWidth, text("microphone"), settings.microphoneVolume(), voice::setMicrophoneVolume);
-        slider(left, content + 22, panelWidth, text("master"), settings.masterVolume(), settings::setMasterVolume);
+        slider(left, content + 22, panelWidth, text("master"), settings.masterVolume(), voice::setMasterVolume);
         List<Player> players = new ArrayList<>();
         var connection = minecraft.getConnection();
         if (connection != null && minecraft.player != null) {
@@ -109,12 +162,15 @@ public final class VoiceClientSettingsScreen extends Screen {
         pages = Math.max(1, (players.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
         if (players.isEmpty()) {
-            addRenderableOnly((gui, x, y, partial) -> gui.drawString(font, text("no_players"), left, row + 4, 0xFFBFCADD));
+            addRenderableOnly((gui, x, y, partial) -> VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("no_players"), left, row + 4, 0xFFBFCADD));
         } else {
             for (int i = 0; i < perPage && page * perPage + i < players.size(); i++) {
                 Player player = players.get(page * perPage + i);
-                slider(left, row + i * 22, panelWidth, Component.literal(player.name()),
-                        settings.playerVolume(player.id()), value -> settings.setPlayerVolume(player.id(), value));
+                int y = row + i*22;
+                slider(left,y,panelWidth-78,Component.literal(player.name()),settings.playerVolume(player.id()),v -> voice.setPlayerVolume(player.id(),v));
+                button(VoiceHudEditScreen.text(voice.isLocalMuted(player.id()) ? "unmute_player" : "mute_player"),left+panelWidth-74,y,74,() -> {
+                    voice.setLocalMuted(player.id(),!voice.isLocalMuted(player.id()));rebuild();
+                });
             }
         }
         if (pages > 1) {
@@ -149,11 +205,11 @@ public final class VoiceClientSettingsScreen extends Screen {
         int y = content + 53;
         var data = voice.diagnostics();
         meter(gui, y, "mic_meter", data.mic());
-        gui.drawString(font, text("monitor_mode", text("monitor." + voice.monitor().name())), left, y + 23, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_mode", text("monitor." + voice.monitor().name())), left, y + 23, 0xFFD1D9EB);
         Object rtt = voice.echoRttMs() < 0 ? "—" : voice.echoRttMs() + " ms";
-        gui.drawString(font, text("monitor_rtt", rtt), left, y + 37, 0xFFD1D9EB);
-        gui.drawString(font, text("calibration." + voice.calibrationStage(), voice.calibrationSuggestion()), left, y + 51, 0xFFE1E8F6);
-        gui.drawString(font, text("monitor_note"), left, y + 69, 0xFFBFCADD);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_rtt", rtt), left, y + 37, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("calibration." + voice.calibrationStage(), voice.calibrationSuggestion()), left, y + 51, 0xFFE1E8F6);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_note"), left, y + 69, 0xFFBFCADD);
     }
 
     private void buildDebug() {
@@ -170,6 +226,8 @@ public final class VoiceClientSettingsScreen extends Screen {
             notice = start && !active ? text("mic_unavailable") : Component.empty();
             rebuild();
         }).active = settings.debug();
+        button(VoiceCaptionDebugScreen.text("title"),left+108,footer,Math.max(40,panelWidth-207),
+                () -> minecraft.setScreen(new VoiceCaptionDebugScreen(this,voice)));
         button(text("copy_debug"), left, footer, 104, () -> {
             minecraft.keyboardHandler.setClipboard(voice.diagnostics().toString());
             notice = text("copied");
@@ -177,30 +235,50 @@ public final class VoiceClientSettingsScreen extends Screen {
     }
 
     private void panel(GuiGraphics gui) {
-        gui.fill(left - 6, top, left + panelWidth + 6, footer + 27, 0xF01A2232);
-        gui.drawCenteredString(font, title, width / 2, top + 9, 0xFFFFFFFF);
+        VoiceSkin.panel(gui,"panel_client",left - 6,top,left + panelWidth + 6,footer + 27,0xF01A2232,voice.clientSettings().panelOpacity());
+        if (subpage != Subpage.MAIN) {
+            VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font,subpage == Subpage.HUD ? VoiceHudEditScreen.text("settings") : text("devices"),width/2,top+9,0xFFFFFFFF);
+            if (subpage == Subpage.DEVICES) {
+                drawDeviceLine(gui,text("current_input",voice.activeInputDevice() == null ? text("device_default") : voice.activeInputDevice()),content);
+                drawDeviceLine(gui,text("current_output",voice.activeOutputDevice().isEmpty() ? text("device_default") : voice.activeOutputDevice()),content+14);
+                drawDeviceLine(gui,text("device_scope"),content+57);
+            }
+            return;
+        }
+        VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, title, width / 2, top + 9, 0xFFFFFFFF);
         switch (tab) {
             case SETTINGS -> {
-                gui.drawString(font, text("effective", mode(ClientVoiceSettings.Activation.valueOf(voice.effectiveActivation()))),
+                VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("effective", mode(ClientVoiceSettings.Activation.valueOf(voice.effectiveActivation()))),
                         left, content + 29, 0xFFE1E8F6);
                 boolean manual = "VOICE_ACTIVITY".equals(voice.effectiveActivation());
-                if (manual) gui.drawString(font, text("threshold_note"), left, content + 74, 0xFFBFCADD);
-                gui.drawString(font, text("local_note"), left, content + (manual ? 91 : 45), 0xFFBFCADD);
+                if (manual) VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("threshold_note"), left, content + 74, 0xFFBFCADD);
+                VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("local_note"), left, content + (manual ? 91 : 45), 0xFFBFCADD);
+            }
+            case APPEARANCE -> {
+                int y = content + 29;
+                for (var line : font.split(text("panel_opacity_note"),panelWidth)) {
+                    VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font,line,left,y,0xFFBFCADD);
+                    y += 12;
+                }
             }
             case VOLUME -> {
-                gui.drawString(font, text("volume_note"), left, content + 48, 0xFFBFCADD);
-                if (pages > 1) gui.drawString(font, (page + 1) + " / " + pages, left + 68, footer + 6, 0xFFE1E8F6);
+                VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("volume_note"), left, content + 48, 0xFFBFCADD);
+                if (pages > 1) VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, (page + 1) + " / " + pages, left + 68, footer + 6, 0xFFE1E8F6);
             }
             case TEST -> drawTest(gui);
             case DEBUG -> drawDiagnostics(gui);
         }
-        if (!notice.getString().isEmpty()) gui.drawCenteredString(font, notice, width / 2, footer - 12, 0xFFFFCA85);
+        if (!notice.getString().isEmpty()) VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, notice, width / 2, footer - 12, 0xFFFFCA85);
+    }
+
+    private void drawDeviceLine(GuiGraphics gui,Component label,int y) {
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font,font.plainSubstrByWidth(label.getString(),panelWidth),left,y,0xFFD1D9EB);
     }
 
     private void drawDiagnostics(GuiGraphics gui) {
         int y = content + 28;
         if (!settings.debug()) {
-            gui.drawString(font, text("debug_note"), left, y, 0xFFBFCADD);
+            VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("debug_note"), left, y, 0xFFBFCADD);
             return;
         }
         var data = voice.diagnostics();
@@ -208,19 +286,18 @@ public final class VoiceClientSettingsScreen extends Screen {
         meter(gui, y + 19, "output_meter", data.output());
         var udp = data.udp();
         Object rtt = udp.keepAliveRttMs() < 0 ? "—" : udp.keepAliveRttMs() + " ms";
-        gui.drawString(font, text("link", text("state." + data.state().name()), rtt), left, y + 40, 0xFFD1D9EB);
-        gui.drawString(font, text("frames", data.txAttempts(), udp.received(), udp.queued()), left, y + 53, 0xFFD1D9EB);
-        gui.drawString(font, text("drops", udp.queueDrops(), data.playbackDrops(), data.unknownSpeakerFrames()), left, y + 66, 0xFFD1D9EB);
-        gui.drawString(font, text("network_stats", udp.estimatedSequenceGaps(), udp.maxRttStepMs(), udp.staleDrops()), left, y + 79, 0xFFD1D9EB);
-        gui.drawString(font, text("raw_mic", data.rawMicrophoneDbfs()), left, y + 92, 0xFFD1D9EB);
-        gui.drawString(font, text("health." + voice.diagnosticReason()), left, y + 105, 0xFFFFCB83);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("link", text("state." + data.state().name()), rtt), left, y + 40, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("frames", data.txAttempts(), udp.received(), udp.queued()), left, y + 53, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("drops", udp.queueDrops(), data.playbackDrops(), data.unknownSpeakerFrames()), left, y + 66, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("network_stats", udp.estimatedSequenceGaps(), udp.maxRttStepMs(), udp.staleDrops()), left, y + 79, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("raw_mic", data.rawMicrophoneDbfs()), left, y + 92, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("health." + voice.diagnosticReason()), left, y + 105, 0xFFFFCB83);
     }
 
     private void meter(GuiGraphics gui, int y, String label, AudioUtil.PcmLevel value) {
-        gui.drawString(font, text(label, value.rmsPercent(), value.peakPercent()), left, y, 0xFFE1E8F6);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text(label, value.rmsPercent(), value.peakPercent()), left, y, 0xFFE1E8F6);
         int end = left + panelWidth;
-        gui.fill(left, y + 11, end, y + 15, 0xFF354157);
-        gui.fill(left, y + 11, left + panelWidth * value.rmsPercent() / 100, y + 15, 0xFF44CB9A);
+        VoiceSkin.meter(gui,left,y+11,panelWidth,4,value.rmsPercent());
         if (value.peakPercent() > 0) {
             int peak = Math.min(end - 1, left + panelWidth * value.peakPercent() / 100);
             gui.fill(peak, y + 10, peak + 1, y + 16, value.peakPercent() >= 98 ? 0xFFFF7676 : 0xFFFFCA85);
@@ -230,14 +307,14 @@ public final class VoiceClientSettingsScreen extends Screen {
     private static Component mode(ClientVoiceSettings.Activation value) { return text("mode." + value.name()); }
 
     private Button button(Component label, int x, int y, int w, Runnable run) {
-        return addRenderableWidget(Button.builder(label, b -> run.run()).bounds(x, y, w, 20).build());
+        return addRenderableWidget(VoiceSkin.button(x,y,w,label,run));
     }
 
     private void slider(int x, int y, int w, Component label, int initial, IntConsumer setter) {
         addRenderableWidget(new VolumeSlider(x, y, w, label, initial, setter));
     }
 
-    private final class VolumeSlider extends AbstractSliderButton {
+    private final class VolumeSlider extends VoiceSkin.Slider {
         private final Component label;
         private final IntConsumer setter;
         VolumeSlider(int x, int y, int w, Component label, int initial, IntConsumer setter) {
@@ -251,7 +328,7 @@ public final class VoiceClientSettingsScreen extends Screen {
         @Override protected void applyValue() { setter.accept(percent()); changed(); }
     }
 
-    private final class ThresholdSlider extends AbstractSliderButton {
+    private final class ThresholdSlider extends VoiceSkin.Slider {
         ThresholdSlider() {
             super(VoiceClientSettingsScreen.this.left, VoiceClientSettingsScreen.this.content + 47,
                     VoiceClientSettingsScreen.this.panelWidth, 20, Component.empty(), settings.activationThresholdDb() == 0
@@ -271,13 +348,18 @@ public final class VoiceClientSettingsScreen extends Screen {
         if (applyCalibration != null) applyCalibration.active = "READY".equals(voice.calibrationStage());
         if (saveAt != 0 && System.nanoTime() >= saveAt) {
             saveAt = 0;
+            voice.saveHudPosition();
             if (!voice.saveClientSettings()) notice = text("save_error");
         }
     }
     @Override public void removed() {
         voice.setMicrophoneTest(false);
         voice.saveClientSettings();
+        voice.saveHudPosition();
     }
-    @Override public void onClose() { minecraft.setScreen(parent); }
+    @Override public void onClose() {
+        if (subpage != Subpage.MAIN) openSubpage(Subpage.MAIN);
+        else minecraft.setScreen(parent);
+    }
     @Override public boolean isPauseScreen() { return false; }
 }

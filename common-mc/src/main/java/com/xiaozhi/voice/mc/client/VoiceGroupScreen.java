@@ -10,7 +10,6 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
@@ -202,7 +201,7 @@ public final class VoiceGroupScreen extends Screen {
 
     @Override public void removed() { submitRange(); }
 
-    private final class GroupDistanceSlider extends AbstractSliderButton {
+    private final class GroupDistanceSlider extends VoiceSkin.Slider {
         private static final int STEPS = GroupRangePacket.MAX - GroupRangePacket.MIN + 1;
         GroupDistanceSlider(int x, int y, int w) {
             super(x, y, w, 20, Component.empty(), groupRange == 0 ? 1.0 : (groupRange - GroupRangePacket.MIN) / (double) STEPS);
@@ -361,15 +360,17 @@ public final class VoiceGroupScreen extends Screen {
             buildList(group.members().size(), (index, y) -> {
                 UUID player = group.members().get(index);
                 String name = playerName(player);
-                if (owner && !self.equals(player)) {
-                    button(shorten(Component.literal(name), panelWidth - 82), left, y,
-                            panelWidth - 68, false, () -> {});
-                    button(text("kick"), left + panelWidth - 64, y, 64, canSend,
-                            () -> confirm(GroupPacket.kick(group.id(), player), text("confirm_kick", name)));
-                } else {
-                    Component label = player.equals(group.owner()) ? text("owner_row", name) : Component.literal(name);
-                    button(shorten(label, panelWidth - 12), left, y, panelWidth, false, () -> {});
-                }
+                boolean other = !self.equals(player);
+                boolean canKick = owner && other;
+                int muteX = left + panelWidth - (canKick ? 132 : 64);
+                int nameWidth = other ? muteX-left-4 : panelWidth;
+                Component label = player.equals(group.owner()) ? text("owner_row", name) : Component.literal(name);
+                button(shorten(label, nameWidth - 12),left,y,nameWidth,false,() -> {});
+                if (other) button(VoiceHudEditScreen.text(voice.isLocalMuted(player)?"unmute_player":"mute_player"),muteX,y,64,true,() -> {
+                    voice.setLocalMuted(player,!voice.isLocalMuted(player));rebuild();
+                });
+                if (canKick) button(text("kick"),left+panelWidth-64,y,64,canSend,
+                        () -> confirm(GroupPacket.kick(group.id(),player),text("confirm_kick",name)));
             });
             button(text("public"), left, footer, footerWidth, ready, () -> {
                 view = View.PUBLIC;
@@ -427,11 +428,8 @@ public final class VoiceGroupScreen extends Screen {
         });
         secret.setResponder(value -> password = value);
         if (create) {
-            Button visibility = addRenderableWidget(Button.builder(
-                    text(open ? "visibility_public" : "visibility_private"), button -> {
-                        open = !open;
-                        button.setMessage(text(open ? "visibility_public" : "visibility_private"));
-                    }).bounds(left, formTop + 52, panelWidth, 20).build());
+            Button visibility = addRenderableWidget(VoiceSkin.button(left,formTop+52,panelWidth,
+                    text(open ? "visibility_public" : "visibility_private"), () -> { open = !open; rebuild(); }));
             visibility.active = editable;
         }
         button(text("back"), left + half + 6, footer, half, pending == null,
@@ -479,7 +477,7 @@ public final class VoiceGroupScreen extends Screen {
     }
 
     private Button button(Component label, int x, int y, int w, boolean active, Runnable press) {
-        Button button = addRenderableWidget(Button.builder(label, ignored -> press.run()).bounds(x, y, w, 20).build());
+        Button button = addRenderableWidget(VoiceSkin.button(x,y,w,label,press));
         button.active = active;
         return button;
     }
@@ -499,7 +497,7 @@ public final class VoiceGroupScreen extends Screen {
 
     private void drawPanel(GuiGraphics gui) {
         gui.fill(0, 0, width, height, 0x660B0E14);
-        gui.fill(left - 5, top, left + panelWidth + 5, bottom, 0xF31D2533);
+        VoiceSkin.panel(gui,"panel_group",left-5,top,left+panelWidth+5,bottom,0xF31D2533,voice.clientSettings().panelOpacity());
         Component heading = switch (view) {
             case HOME -> current == null ? title : text("group_title", current.name(), current.id());
             case PUBLIC -> text("public");
@@ -507,21 +505,21 @@ public final class VoiceGroupScreen extends Screen {
             case JOIN -> text("join");
             case CONFIRM -> text("title");
         };
-        gui.drawCenteredString(font, shorten(heading, panelWidth), width / 2, top + 10, 0xFFFFFFFF);
+        VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, shorten(heading, panelWidth), width / 2, top + 10, 0xFFFFFFFF);
         if (view == View.CONFIRM) {
-            gui.drawCenteredString(font, shorten(confirmationText, panelWidth), width / 2, height / 2 - 5, 0xFFFFFFFF);
+            VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, shorten(confirmationText, panelWidth), width / 2, height / 2 - 5, 0xFFFFFFFF);
         }
         if (view == View.HOME || view == View.PUBLIC) {
-            if (pageCount > 1) gui.drawCenteredString(font, (page + 1) + " / " + pageCount,
+            if (pageCount > 1) VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, (page + 1) + " / " + pageCount,
                     width / 2, footer - 17, 0xFFD1D9EB);
             if (externalListVisible() && groups.isEmpty()) {
                 Component message = !ready ? text("unavailable") : listError != null ? listError
                         : listLoaded && listSince == 0 ? text("empty") : text("loading");
-                gui.drawCenteredString(font, shorten(message, panelWidth), width / 2, rowTop + 6,
+                VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, shorten(message, panelWidth), width / 2, rowTop + 6,
                         listError != null ? 0xFFFFAAAA : 0xFFD1D9EB);
             }
         }
-        if (notice != null) gui.drawCenteredString(font, shorten(notice, panelWidth), width / 2, bottom - 12,
+        if (notice != null) VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, shorten(notice, panelWidth), width / 2, bottom - 12,
                 noticeColor);
     }
 

@@ -62,7 +62,11 @@ public class SpatialAudioEngine implements SafeCloseable {
     }
 
     public static SpatialAudioEngine create(Attenuation attenuation) {
-        return new SpatialAudioEngine(AlContext.create(), attenuation);
+        return create(attenuation, "");
+    }
+
+    public static SpatialAudioEngine create(Attenuation attenuation, String device) {
+        return new SpatialAudioEngine(AlContext.create(device), attenuation);
     }
 
     /**

@@ -3,7 +3,6 @@ package com.xiaozhi.voice.mc.client;
 import com.xiaozhi.voice.client.ClientManager;
 import com.xiaozhi.voice.protocol.packet.GroupAction;
 import com.xiaozhi.voice.protocol.packet.GroupPacket;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -44,15 +43,15 @@ final class VoiceInviteScreen extends Screen {
         bottom = top + heightOfPanel;
         int footer = bottom - 31;
         addRenderableOnly((gui, x, y, partial) -> {
-            gui.fill(left - 6, top, left + widthOfPanel + 6, bottom, 0xF01A2232);
-            gui.drawCenteredString(font, title, width / 2, top + 11, 0xFFFFFFFF);
+            VoiceSkin.panel(gui,invitation==null?"panel_invite":"panel_confirm",left-6,top,left+widthOfPanel+6,bottom,0xF01A2232,voice.clientSettings().panelOpacity());
+            VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, title, width / 2, top + 11, 0xFFFFFFFF);
             if (invitation != null) {
                 var connection = minecraft.getConnection();
                 var info = connection == null || invitation.targetPlayer() == null ? null : connection.getPlayerInfo(invitation.targetPlayer());
                 String name = info == null ? "—" : info.getProfile().getName();
-                gui.drawCenteredString(font, text("prompt", name, invitation.group().name()), width / 2, top + 37, 0xFFE3EAF8);
+                VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, text("prompt", name, invitation.group().name()), width / 2, top + 37, 0xFFE3EAF8);
             }
-            if (!notice.getString().isEmpty()) gui.drawCenteredString(font, notice, width / 2, footer - 13, 0xFFFFD597);
+            if (!notice.getString().isEmpty()) VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, notice, width / 2, footer - 13, 0xFFFFD597);
         });
         if (invitation != null) {
             int half = (widthOfPanel - 6) / 2;
@@ -74,7 +73,7 @@ final class VoiceInviteScreen extends Screen {
         int pages = Math.max(1, (players.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
         if (players.isEmpty()) addRenderableOnly((gui, x, y, partial) ->
-                gui.drawCenteredString(font, text("empty"), width / 2, top + 37, 0xFFE3EAF8));
+                VoiceSkin.panelCentered(gui,voice.clientSettings().panelOpacity(),font, text("empty"), width / 2, top + 37, 0xFFE3EAF8));
         for (int i = 0; i < perPage && page * perPage + i < players.size(); i++) {
             Player player = players.get(page * perPage + i);
             button(text("send_to", player.name()), left, top + 29 + i * 22, widthOfPanel,
@@ -89,7 +88,7 @@ final class VoiceInviteScreen extends Screen {
     }
 
     private void button(Component name, int x, int y, int width, boolean active, Runnable onClick) {
-        addRenderableWidget(Button.builder(name, b -> onClick.run()).bounds(x, y, width, 20).build()).active = active;
+        addRenderableWidget(VoiceSkin.button(x,y,width,name,onClick)).active = active;
     }
 
     private void request(GroupPacket packet, UUID target) {

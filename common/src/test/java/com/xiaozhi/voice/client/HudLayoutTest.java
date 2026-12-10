@@ -199,13 +199,49 @@ class HudLayoutTest {
         pos.load(dir);
         assertTrue(pos.showNames());
 
-        pos.toggleShowNames();
+        pos.nextIdentityDisplay();
         assertFalse(pos.showNames());
         pos.saveIfDirty(dir);
 
         HudPosition again = new HudPosition();
         again.load(dir);
         assertFalse(again.showNames());
+    }
+
+    @Test
+    void hudIdentityMigratesOldSettingsAndPersistsPins(@TempDir Path dir) throws Exception {
+        java.nio.file.Files.writeString(dir.resolve("xiaozhi-voice-client.properties"), "hud.showNames=false\n");
+        var pos = new HudPosition();
+        pos.load(dir);
+        assertEquals(HudPosition.IdentityDisplay.FACE_ONLY,pos.identityDisplay());
+        assertFalse(pos.showNames());
+        assertTrue(pos.showFaces());
+        pos.nextIdentityDisplay();
+        pos.togglePinGroupMembers();
+        pos.saveIfDirty(dir);
+        var saved = new HudPosition();
+        saved.load(dir);
+        assertEquals(HudPosition.IdentityDisplay.NAME_ONLY,saved.identityDisplay());
+        assertFalse(saved.showFaces());
+        assertTrue(saved.showNames());
+        assertTrue(saved.pinGroupMembers());
+    }
+
+    @Test
+    void targetModeAndScalePersistAndHudStaysWithinScaledBounds(@TempDir Path dir) {
+        var pos = new HudPosition();
+        pos.nextTargetDisplay(); pos.nextTargetDisplay(); pos.nextTargetDisplay();
+        pos.setScalePercent(175);
+        pos.set(90, 115);
+        pos.saveIfDirty(dir);
+        var reloaded = new HudPosition();
+        reloaded.load(dir);
+        assertEquals(HudPosition.TargetDisplay.OFF,reloaded.targetDisplay());
+        assertEquals(175,reloaded.scalePercent());
+        assertEquals(90,reloaded.rawX());
+        assertEquals(115,reloaded.rawY());
+        assertEquals(50,HudPosition.clampToScreen(90,120,70));
+        assertEquals(0,HudPosition.clampToScreen(90,40,70));
     }
 
     @Test

@@ -29,7 +29,7 @@ public class Microphone implements SafeCloseable {
     private static final long RETRY_INTERVAL_MS = 2_000L;
 
     private Mixer mixer;
-    private TargetDataLine line;
+    private volatile TargetDataLine line;
     private long lastFailureTime;
 
     private int volume = 100;
@@ -45,8 +45,8 @@ public class Microphone implements SafeCloseable {
         return AudioUtil.findAudioDevices(MIC_INFO);
     }
 
-    private boolean openLine() {
-        if (mixer == null) {
+    private synchronized boolean openLine() {
+        if (closed || mixer == null) {
             return false;
         }
         try {
@@ -61,7 +61,7 @@ public class Microphone implements SafeCloseable {
         }
     }
 
-    private void closeLine() {
+    private synchronized void closeLine() {
         if (line != null) {
             try {
                 line.flush();
@@ -116,8 +116,9 @@ public class Microphone implements SafeCloseable {
     }
 
     public void flush() {
-        if (line != null && line.isOpen()) {
-            line.flush();
+        var current = line;
+        if (current != null && current.isOpen()) {
+            current.flush();
         }
     }
 
@@ -134,7 +135,10 @@ public class Microphone implements SafeCloseable {
             java.util.Arrays.fill(buffer, (byte) 0);
             return buffer;
         }
-        line.read(buffer, 0, buffer.length);
+        var current = line;
+        if (current == null) { java.util.Arrays.fill(buffer, (byte) 0); return buffer; }
+        int length = current.read(buffer, 0, buffer.length);
+        if (length < buffer.length) java.util.Arrays.fill(buffer, Math.max(0, length), buffer.length, (byte) 0);
         AudioUtil.changeVolume(buffer, volume, multiplier);
         return buffer;
     }

@@ -299,14 +299,15 @@ Fabric / NeoForge / Forge 三个平台用**同一份编解码实现**，天然�
 
 ### 5.1 服务端配置项
 
-权威定义是 `protocol/src/main/java/com/xiaozhi/voice/protocol/data/ConfigKey.java`（18 项）：
+权威定义是 `protocol/src/main/java/com/xiaozhi/voice/protocol/data/ConfigKey.java`（19 项）：
 
 | 键 | 类型 | 默认 | 生效 | 取值范围/说明 |
 |---|---|---|---|---|
 | `port` | int | 24454 | 重启 | UDP 语音端口，1024~65535 |
 | `bind_address` | string | "" | 重启 | 绑定地址，空 = 跟随 server.properties |
-| `voice_host` | string | "" | 实时 | 客户端连接的语音主机（不含端口）；空 = 游戏连接的主机 |
-| `voice_public_port` | int | 0 | 实时 | 对外公布的 UDP 端口；0 = 当前实际监听端口。内网穿透时填隧道对外端口，不会改变 `port` 的本地监听 |
+| `voice_host` | string | "" | 推送 | 客户端连接的语音主机（不含端口）；空 = 游戏连接的 IP。服务端配置页可检测并填入 IP |
+| `voice_public_port` | int | 0 | 推送 | 对外公布的 UDP 端口；0 = 当前实际监听端口。内网穿透时填隧道对外端口，不会改变 `port` 的本地监听 |
+| `voice_auto_detect_on_failure` | bool | false | 推送 | OP 开启后，客户端可在连接失败时用检测到的游戏 IP 重试一次，沿用公布的 UDP 端口；不改手填主机 |
 | `max_voice_distance` | double | 48 | 实时 | 最大语音距离（1~512 格） |
 | `whisper_distance` | double | 24 | 实时 | 耳语距离（1~256 格） |
 | `broadcast_range` | double | -1 | 实时 | 转发距离上限，<0 = 跟随最大距离 |
@@ -498,11 +499,10 @@ def skip = providers.gradleProperty('skip').getOrElse('')
 
 ### 6.5 发布流程
 
-1. 改 `gradle.properties` 的 `mod_version`；协议不兼容时才改 `Protocol.VERSION`
-2. 确认 CI 的 build/test 全绿
-3. 打 tag 并推送：`git tag v0.3.0 && git push origin v0.3.0`
-4. workflow 的 `release` job（条件 `refs/tags/v*`）下载 6 个 artifact，
-   用 `softprops/action-gh-release` 创建 Release 并附上全部 jar
+1. 每次正式发新功能或修复时递增小版本，例如 `0.4.0 → 0.4.1`。先更新 `gradle.properties` 的 `mod_version`，让 Mod 元数据、JAR 文件名与 Git 标签保持一致。仅在网络协议实际不兼容时才改 `Protocol.VERSION`。
+2. 把对应版本的更新说明写到 `docs/releases/v<版本号>.md`，分清新增、修复、安装和兼容性；正式版与仅客户端的测试包分开标注。只补说明不升版本。
+3. 确认 CI 的 build/test 全绿，附上六端 JAR 和 SHA-256 校验清单；正式更新用新标签和 Release，不覆盖旧版正式附件，也不移动旧标签。
+4. 标签的 CI 发布作业使用该版本的更新说明；发布后核对公开页面、提交标签及附件。
 
 **关键坑**：只写 `push.branches` 时 tag push 不会触发 workflow，
 必须在 `on.push` 里显式加 `tags: ['v*']`。

@@ -91,6 +91,38 @@ class ClientManagerTest {
     }
 
     @Test
+    void recoveryUsesGameIpButKeepsAdvertisedUdpPort() {
+        manager.onConfig(new ConfigPacket(serverEndpointPolicy(true)));
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION,39260,"63102",false));
+        assertTrue(manager.usingVoiceFallback());
+        assertEquals(manager.detectedGameIp(), manager.activeVoiceIp());
+        assertEquals(39260,manager.activeVoicePort());
+        assertEquals("63102",manager.config().voiceHost()); // fallback only changes runtime routing
+        manager.onConfig(new ConfigPacket(serverEndpointPolicy(false)));
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION,39260,"63102",false));
+        assertFalse(manager.usingVoiceFallback());
+        assertEquals("",manager.activeVoiceIp());
+    }
+
+    @Test
+    void blankDoesNotReplaceAnExplicitServerVoiceHost() {
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION,39260,"127.0.0.6",false));
+        assertEquals("127.0.0.6",manager.activeVoiceIp());
+        assertEquals(39260,manager.activeVoicePort());
+        assertFalse(manager.usingVoiceFallback());
+        manager.onWelcome(new WelcomePacket(Protocol.VERSION,63102,"",false));
+        assertEquals(manager.detectedGameIp(),manager.activeVoiceIp());
+    }
+
+    @Test
+    void ownCaptionTestRequiresConfiguredMicAndCredentials() {
+        assertFalse(manager.startCaptionMicTest());
+        assertFalse(manager.captionMicActive());
+        assertTrue(manager.captionMicLines().isEmpty());
+        assertFalse(manager.hasCaptionMicTest());
+    }
+
+    @Test
     void welcomeWithEmptyHostUsesMcAddress() {
         manager.onWelcome(new WelcomePacket(Protocol.VERSION, 25565, "", false));
 
@@ -263,6 +295,24 @@ class ClientManagerTest {
     // ── 本地静音 ────────────────────────────────────────────
 
     @Test
+    void hudIncludesQuietGroupMembersOnlyWhenPinnedAndClearsThemOnLeave() {
+        UUID teammate = UUID.randomUUID(), teammate2 = UUID.randomUUID();
+        var group = new VoiceGroup("ABC234", "小队", env.localId, false,
+                List.of(env.localId, teammate, teammate2), true);
+        manager.accept(GroupPacket.update(group));
+        assertEquals(1, manager.speakers().size());
+        manager.hudPosition().togglePinGroupMembers();
+        var displayed = manager.speakers();
+        assertEquals(List.of(env.localId, teammate, teammate2), displayed.stream().map(ClientManager.SpeakerEntry::uuid).toList());
+        assertFalse(displayed.get(1).speaking());
+        manager.accept(GroupPacket.update(new VoiceGroup(group.id(), group.name(), env.localId, false,
+                List.of(env.localId, teammate2), true)));
+        assertEquals(List.of(env.localId, teammate2), manager.speakers().stream().map(ClientManager.SpeakerEntry::uuid).toList());
+        manager.accept(GroupPacket.update(null));
+        assertEquals(1, manager.speakers().size());
+    }
+
+    @Test
     void localMuteIsTracked() {
         UUID other = UUID.randomUUID();
         assertFalse(manager.isLocalMuted(other));
@@ -275,6 +325,11 @@ class ClientManagerTest {
     }
 
     // ── 辅助 ────────────────────────────────────────────────
+
+    private static ConfigSnapshot serverEndpointPolicy(boolean auto) {
+        return new ConfigSnapshot(Protocol.VERSION,39260,"63102",48,24,-1,"VOIP",1275,
+                true,true,1000,false,false,true,"LINEAR","PUSH_TO_TALK",auto);
+    }
 
     private static ConfigSnapshot snapshot(int port, double maxDist) {
         return new ConfigSnapshot(

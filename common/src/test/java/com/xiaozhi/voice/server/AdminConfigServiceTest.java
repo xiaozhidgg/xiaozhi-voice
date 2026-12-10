@@ -67,6 +67,31 @@ class AdminConfigServiceTest {
     }
 
     @Test
+    void serverIpPolicyIsOpOnlyAndPushesWithoutChangingUdpPort() throws IOException {
+        var store=new ConfigStore();
+        var file=tmp.resolve("server.toml");store.load(file);
+        var pushes=new AtomicInteger();var admin=new AdminConfigService(store,pushes::incrementAndGet);
+        assertEquals("",store.getString(ConfigKey.VOICE_HOST));
+        var initial=store.toSnapshot(Protocol.VERSION,63102);
+        byte[] legacy=McCodec.encode(new com.xiaozhi.voice.protocol.packet.ConfigPacket(initial));
+        var req=new Request(20,Action.SET,"voice_auto_detect_on_failure","true");
+        assertFalse(admin.handle(false,req).error().isEmpty());
+        assertEquals(0,pushes.get());
+        assertEquals("",admin.handle(true,req).error());
+        assertEquals(1,pushes.get());
+        var active=store.toSnapshot(Protocol.VERSION,63102);
+        assertEquals(63102,active.voicePort());
+        assertEquals("",active.voiceHost());
+        assertTrue(active.voiceAutoDetectOnFailure());
+        var jar=new ConfigStore();jar.load(file);
+        assertTrue(jar.getBoolean(ConfigKey.VOICE_AUTO_DETECT_ON_FAILURE));
+        byte[] extended=McCodec.encode(new com.xiaozhi.voice.protocol.packet.ConfigPacket(active));
+        assertArrayEquals(legacy,java.util.Arrays.copyOf(extended,extended.length-1));
+        assertEquals(active,((com.xiaozhi.voice.protocol.packet.ConfigPacket)McCodec.decode(extended)).snapshot());
+        assertFalse(((com.xiaozhi.voice.protocol.packet.ConfigPacket)McCodec.decode(legacy)).snapshot().voiceAutoDetectOnFailure());
+    }
+
+    @Test
     void invalidAndUnpersistableChangesDoNotAlterLiveState() throws IOException {
         ConfigStore store = new ConfigStore();
         Path file = tmp.resolve("server.toml");

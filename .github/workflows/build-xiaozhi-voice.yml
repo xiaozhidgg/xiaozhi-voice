@@ -174,51 +174,60 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check release and version notes
+        id: release_plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if published=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>release-lookup.err); then
+            if [ "$published" = false ]; then
+              echo "Release already published; keep its notes and assets unchanged."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif ! grep -Eiq 'release not found|HTTP 404' release-lookup.err; then
+            cat release-lookup.err >&2
+            exit 1
+          fi
+          version=$(sed -n 's/^mod_version=//p' gradle.properties | tr -d '\r')
+          [ "v$version" = "$GITHUB_REF_NAME" ]
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          test -s "$notes" || { echo "Missing version changelog: $notes" >&2; exit 1; }
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+
       - name: Download all jars
+        if: steps.release_plan.outputs.publish == 'true'
         uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: xiaozhi-voice-*
           # 六个 artifact 合并到同一目录；jar 名带平台与 MC 版本，不会冲突
           merge-multiple: true
 
-      - name: List artifacts
+      - name: Verify matrix and write SHA-256 manifest
+        if: steps.release_plan.outputs.publish == 'true'
         run: |
-          echo "共 $(find dist -name '*.jar' | wc -l) 个 jar"
-          find dist -name '*.jar' -printf '%f  (%s bytes)\n' | sort
+          set -eu
+          cd dist
+          version="${GITHUB_REF_NAME#v}"
+          for loader in fabric forge neoforge; do
+            for mc in 1.20.1 1.21.1; do
+              test -s "xiaozhi-voice-$loader-$mc-$version.jar"
+            done
+          done
+          test "$(find . -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 6
+          sha256sum xiaozhi-voice-*.jar > SHA256SUMS.txt
 
       - name: Create release
+        if: steps.release_plan.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.jar
-          generate_release_notes: true
-          body: |
-            ## 安装
-
-            按你的组合下载对应的 jar：
-
-            | 加载器 | MC 版本 | 文件 |
-            |---|---|---|
-            | Fabric | 1.21.1 | `xiaozhi-voice-fabric-1.21.1-*.jar` |
-            | Fabric | 1.20.1 | `xiaozhi-voice-fabric-1.20.1-*.jar` |
-            | NeoForge | 1.21.1 | `xiaozhi-voice-neoforge-1.21.1-*.jar` |
-            | NeoForge | 1.20.1 | `xiaozhi-voice-neoforge-1.20.1-*.jar` |
-            | Forge | 1.21.1 | `xiaozhi-voice-forge-1.21.1-*.jar` |
-            | Forge | 1.20.1 | `xiaozhi-voice-forge-1.20.1-*.jar` |
-
-            服务端和**所有**客户端都要装同一个文件（协议需要两端都有 mod）。
-            没装 mod 的客户端仍能进服，只是听不到语音。
-
-            ## 使用
-
-            1. 把 jar 放进服务端 `mods/`，启动后生成 `config/xiaozhi-voice/server.toml`
-            2. OP 按 **G → 服务端配置** 编辑设置；`/xiaozhivoice` 配置命令仍可用
-            3. 客户端按住 **V** 说话，按住**左 Alt** 耳语（按键可在「选项 → 控制」里改）
-            4. 按 **G** 打开群组界面，创建、加入或管理群组
-
-            ## 主要功能
-
-            - 距离衰减语音：超出配置距离就听不到
-            - 服务端单点配置，客户端自动同步，改配置不用重启
-            - OP 游戏内改配置（原生设置页、聊天菜单及管理命令）
-            - 语音群组：同组无视距离
-            - 音质处理：自动增益、噪声门、语音活动检测（静音不发包省带宽）
+          files: |
+            dist/*.jar
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: false
+          name: 小志语音 ${{ github.ref_name }}
+          body_path: ${{ steps.release_plan.outputs.notes }}

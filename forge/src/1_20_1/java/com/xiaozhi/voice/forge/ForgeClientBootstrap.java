@@ -78,63 +78,7 @@ final class ForgeClientBootstrap implements ClientEnvironment {
     }
 
 private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
-        var mgr = ForgeVoice.clientManager();
-        if (mgr == null) {
-            return;
-        }
-        var speakers = mgr.speakers();
-        if (speakers.isEmpty()) {
-            return;
-        }
-        var pos = mgr.hudPosition();
-        int screenW = gui.guiWidth();
-        int screenH = gui.guiHeight();
-
-        String longest = "";
-        for (var sp : speakers) {
-            if (sp.name().length() > longest.length()) {
-                longest = sp.name();
-            }
-        }
-        int originX = pos.renderX(screenW, longest);
-        int originY = pos.renderY(screenH, speakers.size());
-
-        handleDrag(pos, screenW, screenH, speakers.size(), longest);
-
-        var font = Minecraft.getInstance().font;
-        for (int i = 0; i < speakers.size(); i++) {
-            var sp = speakers.get(i);
-            int fx = originX;
-            int fy = originY + com.xiaozhi.voice.client.HudLayout.rowY(i);
-
-            drawFace(gui, sp.uuid(), fx, fy);
-
-            if (sp.speaking()) {
-                gui.renderOutline(fx - 1, fy - 1,
-                        com.xiaozhi.voice.client.HudLayout.FACE_SIZE + 2,
-                        com.xiaozhi.voice.client.HudLayout.FACE_SIZE + 2, 0xFF55FF55);
-            } else if (sp.isSelf()) {
-                gui.renderOutline(fx - 1, fy - 1,
-                        com.xiaozhi.voice.client.HudLayout.FACE_SIZE + 2,
-                        com.xiaozhi.voice.client.HudLayout.FACE_SIZE + 2, 0x60FFFFFF);
-            }
-
-            if (pos.showNames()) {
-                gui.drawString(font,
-                        com.xiaozhi.voice.client.HudLayout.truncate(sp.name()),
-                        fx + com.xiaozhi.voice.client.HudLayout.FACE_SIZE
-                                + com.xiaozhi.voice.client.HudLayout.NAME_GAP,
-                        fy + 4, sp.speaking() ? 0xFF55FF55 : 0xFFAAAAAA);
-            }
-        }
-
-        com.xiaozhi.voice.mc.client.VoiceQuickControls.render(gui, originX, originY + speakers.size()
-                * com.xiaozhi.voice.client.HudLayout.ROW_HEIGHT + 2);
-        if (pos.isDragging()) {
-            gui.drawString(font, "松开保存位置", originX,
-                    originY + speakers.size()
-                            * com.xiaozhi.voice.client.HudLayout.ROW_HEIGHT + 2, 0xFFFFDD55);
-        }
+        com.xiaozhi.voice.mc.client.VoiceHud.render(gui, ForgeVoice.clientManager(), ForgeClientBootstrap::drawFace);
     }
 
     /** 画玩家头像（脸 + 帽子层）。 */
@@ -146,44 +90,6 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
                 net.minecraft.client.resources.DefaultPlayerSkin::getDefaultSkin);
     }
 
-    /** 拖拽：轮询鼠标左键与光标位置。 */
-    private static void handleDrag(com.xiaozhi.voice.client.HudPosition pos,
-                                   int screenW, int screenH, int count, String longest) {
-        Minecraft mc = Minecraft.getInstance();
-        var mgr = ForgeVoice.clientManager();
-        if (mc.screen != null) {
-            if (pos.isDragging()) {
-                pos.endDrag();
-                if (mgr != null) {
-                    mgr.saveHudPosition();
-                }
-            }
-            return;
-        }
-        long win = mc.getWindow().getWindow();
-        boolean down = org.lwjgl.glfw.GLFW.glfwGetMouseButton(
-                win, org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT)
-                == org.lwjgl.glfw.GLFW.GLFW_PRESS;
-        double[] mx = new double[1];
-        double[] my = new double[1];
-        org.lwjgl.glfw.GLFW.glfwGetCursorPos(win, mx, my);
-        double scale = mc.getWindow().getGuiScale();
-        int gx = (int) (mx[0] / scale);
-        int gy = (int) (my[0] / scale);
-
-        if (down) {
-            if (!pos.isDragging()) {
-                pos.beginDrag(gx, gy, screenW, screenH, count, longest);
-            } else {
-                pos.updateDrag(gx, gy, screenW, screenH, count, longest);
-            }
-        } else if (pos.isDragging()) {
-            pos.endDrag();
-            if (mgr != null) {
-                mgr.saveHudPosition();
-            }
-        }
-    }
 
     static ClientManager createManager(UUID playerId) {
         return new ClientManager(instance, playerId);

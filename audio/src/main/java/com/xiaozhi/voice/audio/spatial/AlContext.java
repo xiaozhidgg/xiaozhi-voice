@@ -24,14 +24,24 @@ public final class AlContext implements SafeCloseable {
 
     private AlContext() { }
 
-    public static AlContext create() {
+    public static AlContext create() { return create(""); }
+
+    public static AlContext create(String name) {
         AlContext ctx = new AlContext();
-        try { ctx.init(); return ctx; }
+        try { ctx.init(name); return ctx; }
         catch (RuntimeException | Error e) { ctx.close(); throw e; }
     }
 
-    private void init() {
-        device = alcOpenDevice((ByteBuffer) null);
+    public static java.util.List<String> outputDevices() {
+        var caps = ALC.getCapabilities();
+        int kind = caps.ALC_ENUMERATE_ALL_EXT ? org.lwjgl.openal.EnumerateAllExt.ALC_ALL_DEVICES_SPECIFIER : ALC_DEVICE_SPECIFIER;
+        if (!caps.ALC_ENUMERATE_ALL_EXT && !caps.ALC_ENUMERATION_EXT) return java.util.List.of();
+        var devices = org.lwjgl.openal.ALUtil.getStringList(NULL, kind);
+        return devices == null ? java.util.List.of() : devices.stream().distinct().toList();
+    }
+
+    private void init(String name) {
+        device = name.isEmpty() ? alcOpenDevice((ByteBuffer) null) : alcOpenDevice(name);
         if (device == NULL) throw new IllegalStateException("无法打开语音 OpenAL 设备");
         ALCCapabilities previous = ALC.getCapabilities();
         try {

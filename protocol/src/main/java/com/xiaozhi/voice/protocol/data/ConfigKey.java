@@ -25,13 +25,17 @@ public enum ConfigKey {
             "", 0, 0, null,
             "UDP 绑定地址。留空则跟随 server.properties 的 server-ip。修改后需重启服务端"),
 
-    VOICE_HOST("voice_host", "语音主机", ValueKind.STRING, ApplyMode.LIVE,
+    VOICE_HOST("voice_host", "语音主机", ValueKind.STRING, ApplyMode.PUSH,
             "", 0, 0, null,
             "客户端连接的语音主机地址（不含端口）。留空表示与 MC 同一主机"),
 
-    VOICE_PUBLIC_PORT("voice_public_port", "对外语音端口", ValueKind.INT, ApplyMode.LIVE,
+    VOICE_PUBLIC_PORT("voice_public_port", "对外语音端口", ValueKind.INT, ApplyMode.PUSH,
             0, 0, 65535, null,
             "客户端连接的公网 UDP 端口。0 表示使用当前实际监听端口；不会改变本机监听"),
+
+    VOICE_AUTO_DETECT_ON_FAILURE("voice_auto_detect_on_failure", "连接失败自动检测 IP", ValueKind.BOOLEAN, ApplyMode.PUSH,
+            false, 0, 0, null,
+            "启用后客户端可用检测到的游戏连接 IP 重试，仍使用服务端公布的 UDP 端口，不覆盖手动配置的主机"),
 
     MAX_VOICE_DISTANCE("max_voice_distance", "最大语音距离", ValueKind.DOUBLE, ApplyMode.LIVE,
             48.0D, 1.0D, 512.0D, null,
