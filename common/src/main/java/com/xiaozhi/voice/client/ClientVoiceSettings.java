@@ -38,6 +38,8 @@ public final class ClientVoiceSettings {
     private int input = DEFAULT_VOLUME;
     private int thresholdDb;
     private int panelOpacity = 100;
+    private boolean noiseSuppression = true;
+    private int noiseStrength = 100;
 
     static Properties read(Path path) throws IOException {
         Properties props = new Properties();
@@ -71,6 +73,9 @@ public final class ClientVoiceSettings {
         debug = Boolean.parseBoolean(p.getProperty(DEBUG, "false").trim());
         master = parseVolume(p.getProperty(MASTER));
         input = parseVolume(p.getProperty(INPUT));
+        noiseSuppression = Boolean.parseBoolean(p.getProperty("voice.noiseSuppression","true"));
+        try { noiseStrength=clampOpacity(Integer.parseInt(p.getProperty("voice.noiseStrength","100").trim())); }
+        catch (NumberFormatException e) { noiseStrength=100; }
         try { panelOpacity = clampOpacity(Integer.parseInt(p.getProperty(PANEL_OPACITY, "100").trim())); }
         catch (NumberFormatException ignored) { panelOpacity = 100; }
         try { thresholdDb = normalizeThreshold(Integer.parseInt(p.getProperty(THRESHOLD, "0").trim())); }
@@ -102,6 +107,8 @@ public final class ClientVoiceSettings {
             p.setProperty(DEBUG, Boolean.toString(debug));
             p.setProperty(MASTER, Integer.toString(master));
             p.setProperty(INPUT, Integer.toString(input));
+            p.setProperty("voice.noiseSuppression", Boolean.toString(noiseSuppression));
+            p.setProperty("voice.noiseStrength", Integer.toString(noiseStrength));
             p.setProperty(THRESHOLD, Integer.toString(thresholdDb));
             p.setProperty(PANEL_OPACITY, Integer.toString(panelOpacity));
             p.stringPropertyNames().stream().filter(k -> k.startsWith(PLAYER)).forEach(p::remove);
@@ -136,6 +143,12 @@ public final class ClientVoiceSettings {
     public boolean debug() { return debug; }
     public int masterVolume() { return master; }
     public int microphoneVolume() { return input; }
+    public boolean noiseSuppression() { return noiseSuppression; }
+    public int noiseStrength() { return noiseStrength; }
+    public int effectiveNoiseStrength() { return noiseSuppression ? noiseStrength : 0; }
+    public void setNoiseSuppression(boolean enabled,int strength) {
+        noiseSuppression=enabled;noiseStrength=clampOpacity(strength);dirty=true;
+    }
     public int panelOpacity() { return panelOpacity; }
     private static int clampOpacity(int value) { return Math.max(0, Math.min(100, value)); }
     public void setPanelOpacity(int value) {

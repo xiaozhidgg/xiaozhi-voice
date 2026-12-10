@@ -56,6 +56,9 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
 
     static void init() {
         instance = new NeoForgeClientBootstrap();
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ScreenEvent.Render.Post e) ->
+                com.xiaozhi.voice.mc.client.VoiceHud.renderOverContainer(e.getScreen(), e.getGuiGraphics(),
+                        NeoForgeVoice.clientManager(), NeoForgeClientBootstrap::drawFace));
 
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> {
             NeoForgeClient.onJoin();
@@ -143,12 +146,12 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
 
     @Override
     public boolean isPushToTalkDown() {
-        return keyPushToTalk != null && keyPushToTalk.isDown();
+        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyPushToTalk);
     }
 
     @Override
     public boolean isWhisperDown() {
-        return keyWhisper != null && keyWhisper.isDown();
+        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyWhisper);
     }
 
     @Override

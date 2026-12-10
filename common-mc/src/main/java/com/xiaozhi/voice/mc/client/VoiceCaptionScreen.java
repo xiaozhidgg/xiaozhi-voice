@@ -5,6 +5,7 @@ import com.xiaozhi.voice.client.caption.CaptionSettings;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
@@ -36,6 +37,9 @@ final class VoiceCaptionScreen extends Screen {
         w=Math.min(385,width-24);int h=Math.min(232,height-12);left=(width-w)/2;top=(height-h)/2;footer=top+h-27;
         addRenderableOnly((gui,x,y,dt)->draw(gui));
         int half=(w-4)/2;
+        var help=addRenderableWidget(VoiceSkin.button(width/2+font.width(title)/2+5,top+2,20,
+                Component.literal("?"),()->minecraft.setScreen(new VoiceCaptionHelpScreen(this,voice))));
+        help.setTooltip(Tooltip.create(VoiceCaptionHelpScreen.text("title")));
         addRenderableWidget(VoiceSkin.button(left,top+26,w,enableText(),()->{
             enabled=!enabled;
             for(var child:children())if(child instanceof Button button && button.getY()==top+26)button.setMessage(enableText());
@@ -50,8 +54,11 @@ final class VoiceCaptionScreen extends Screen {
             colors[i].setResponder(v->colorDraft[i]=v);
             addRenderableWidget(VoiceSkin.button(left+w-64,row,64,text("reset_color"),()->colors[i].setValue(CaptionSettings.hex(CaptionSettings.defaultColor(c)))));
         }
-        addRenderableWidget(VoiceSkin.button(left,footer,half,text("save"),this::save));
-        addRenderableWidget(VoiceSkin.button(left+half+4,footer,half,text("back"),this::onClose));
+        int third = (w - 8) / 3;
+        addRenderableWidget(VoiceSkin.button(left,footer,third,text("save"),this::save));
+        addRenderableWidget(VoiceSkin.button(left+third+4,footer,third,VoiceCaptionHistoryScreen.text("title"),
+                ()->minecraft.setScreen(new VoiceCaptionHistoryScreen(this,voice))));
+        addRenderableWidget(VoiceSkin.button(left+2*(third+4),footer,third,text("back"),this::onClose));
     }
     private Component enableText(){return text(enabled?"on":"off");}
     private EditBox field(int x,int y,int size,Component label,String value,boolean masked,int max){

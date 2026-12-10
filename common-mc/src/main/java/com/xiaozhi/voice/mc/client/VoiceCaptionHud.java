@@ -16,7 +16,7 @@ final class VoiceCaptionHud {
     private VoiceCaptionHud(){}
 
     private static Layout layout(ClientManager voice,int screenWidth,int screenHeight,boolean preview){
-        var mc=Minecraft.getInstance();var font=mc.font;var net=mc.getConnection();
+        var mc=Minecraft.getInstance();var font=mc.font;
         int width=Math.min(screenWidth-16,500);
         var rows=new ArrayList<Row>();
         if(width<32||screenHeight<ROW_HEIGHT+4)return new Layout(rows,new VoiceHud.Bounds(0,0,0,0),0,0);
@@ -24,12 +24,14 @@ final class VoiceCaptionHud {
         if(preview) {
             addRows(rows,VoiceHudEditScreen.text("move_caption_sample"),width,settings.color(CaptionSettings.Channel.NEARBY));
         } else {
-            var feed=voice.captionLines();
+            var live=voice.captionLines();
+            var feed=new ArrayList<>(live);
+            if (!mc.options.hideGui && !voice.isHearingDisabled() && voice.clientSettings().masterVolume()>0) {
+                feed.addAll(0, voice.captionHistory().stream().filter(line -> !live.contains(line)).toList());
+            }
             for(int i=Math.max(0,feed.size()-3);i<feed.size();i++){
                 var item=feed.get(i);
-                var info=net==null?null:net.getPlayerInfo(item.speaker());
-                String name=info==null?item.speaker().toString().substring(0,8):info.getProfile().getName();
-                addRows(rows,Component.literal("["+name+"] "+item.text()),width,settings.color(item.channel()));
+                addRows(rows,captionText(item),width,settings.color(item.channel()));
             }
         }
         if(rows.isEmpty())return new Layout(rows,new VoiceHud.Bounds(0,0,0,0),0,0);
@@ -41,6 +43,13 @@ final class VoiceCaptionHud {
         int left=Math.max(2,Math.min(hud.captionCenter(screenWidth)-widest/2,screenWidth-widest-2));
         int bottom=Math.max(h+2,Math.min(hud.captionBottom(screenHeight),screenHeight-2));
         return new Layout(visible,new VoiceHud.Bounds(left,bottom-h,widest,h),left+widest/2,bottom);
+    }
+
+    static Component captionText(com.xiaozhi.voice.client.caption.LiveCaptions.Line item) {
+        var net=Minecraft.getInstance().getConnection();
+        var info=net==null?null:net.getPlayerInfo(item.speaker());
+        String name=info==null?item.speaker().toString().substring(0,8):info.getProfile().getName();
+        return Component.literal("["+name+"] "+item.text());
     }
 
     private static void addRows(List<Row> rows,Component text,int width,int rgb) {

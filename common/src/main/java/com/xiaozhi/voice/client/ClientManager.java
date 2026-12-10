@@ -186,6 +186,7 @@ public class ClientManager {
             microphone = new Microphone(localSettings.inputDevice().isEmpty() ? null : localSettings.inputDevice());
             recorder = new MicRecorder(microphone, this::onMicPacket);
             recorder.setInputVolume(localSettings.microphoneVolume());
+            recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
             refreshMicMeter();
             LOG.info("客户端音频资源已初始化");
         } catch (Throwable t) {
@@ -705,6 +706,13 @@ public class ClientManager {
 
     public ClientVoiceSettings clientSettings() { return localSettings; }
     public List<LiveCaptions.Line> captionLines() { return captions == null ? List.of() : captions.lines(); }
+    public List<LiveCaptions.Line> captionHistory() { return captions == null ? List.of() : captions.historyLines(); }
+    public void configureCaptionHistory(CaptionSettings.History history) {
+        localSettings.captions().setHistory(history);
+        localSettings.markCaptionsDirty();
+        if (captions != null) captions.configureHistory(history);
+    }
+    public void clearCaptionHistory() { if (captions != null) captions.clearHistory(); }
     public LiveCaptions.Status captionStatus() { return captions == null ? LiveCaptions.Status.OFF : captions.status(); }
     public LiveCaptions.Diagnostics captionDiagnostics() { return captions == null ? LiveCaptions.Diagnostics.OFF : captions.diagnostics(); }
     public boolean captionMicActive() { return captionMicActive; }
@@ -757,6 +765,7 @@ public class ClientManager {
         if (settings.enabled() && settings.ready()) {
             try {
                 captions = new LiveCaptions(settings.appId(), settings.apiKey());
+                captions.configureHistory(settings.history());
                 captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
             } catch (RuntimeException | LinkageError error) { env.notifyError("实时字幕初始化失败"); }
         }
@@ -791,6 +800,7 @@ public class ClientManager {
         recorder = capture;
         talking = false;
         capture.setInputVolume(localSettings.microphoneVolume());
+        capture.setNoiseStrength(localSettings.effectiveNoiseStrength());
         refreshMicMeter();
         localSettings.setInputDevice(name);
         return true;
@@ -807,6 +817,11 @@ public class ClientManager {
         liveOutputDevice = name;
         localSettings.setOutputDevice(name);
         return true;
+    }
+
+    public void setNoiseSuppression(boolean enabled,int strength) {
+        localSettings.setNoiseSuppression(enabled,strength);
+        if (recorder!=null) recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
     }
 
     public void setMicrophoneVolume(int percent) {

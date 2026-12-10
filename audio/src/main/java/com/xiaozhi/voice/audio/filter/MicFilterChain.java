@@ -51,20 +51,24 @@ public class MicFilterChain {
      *
      * @param pcm 长度为 {@link AudioFormat#FRAME_BYTES} 的 16-bit LE 立体声 PCM
      */
-    public Result process(byte[] pcm) {
+    public Result process(byte[] pcm) { return processConfigured(pcm,100,true); }
+
+    private Result processConfigured(byte[] pcm, int strength, boolean gateIdleFrames) {
         boolean isSpeech = vad.process(pcm);
         agc.process(pcm, isSpeech);
-        gate.process(pcm, isSpeech);
-        return new Result(isSpeech, !gate.isFullyClosed());
+        gate.process(pcm, isSpeech, strength);
+        return new Result(isSpeech, !gateIdleFrames || !gate.isFullyClosed());
     }
 
     /** Recorder-only entrypoint; changing the threshold never resets hangover mid-speech. */
-    public Result process(byte[] pcm, int thresholdDb) {
+    public Result process(byte[] pcm, int thresholdDb) { return process(pcm,thresholdDb,100,true); }
+
+    public Result process(byte[] pcm, int thresholdDb, int strength, boolean gateIdleFrames) {
         if (thresholdDb != appliedThresholdDb) {
             vad.setManualThresholdDb(thresholdDb);
             appliedThresholdDb = thresholdDb;
         }
-        return process(pcm);
+        return processConfigured(pcm,strength,gateIdleFrames);
     }
 
     private int appliedThresholdDb;

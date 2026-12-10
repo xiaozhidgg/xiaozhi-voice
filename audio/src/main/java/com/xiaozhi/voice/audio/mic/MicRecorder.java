@@ -53,6 +53,7 @@ public class MicRecorder implements SafeCloseable {
     private volatile Consumer<byte[]> inputMeter;
     private volatile int inputVolume = 100;
     private volatile int vadThresholdDb;
+    private volatile int noiseStrength = 100;
     private volatile int rawRmsDbfs = -96;
 
     private volatile boolean closed;
@@ -104,7 +105,9 @@ public class MicRecorder implements SafeCloseable {
             if (epoch != currentEpoch) { preroll.clear(); epoch = currentEpoch; }
             boolean keepOnset = prerollEnabled && inputVolume > 0;
             if (keepOnset) System.arraycopy(pcm, 0, raw, 0, pcm.length);
-            MicFilterChain.Result result = filterChain.process(pcm, vadThresholdDb);
+            int suppression = noiseStrength;
+            MicFilterChain.Result result = filterChain.process(pcm, vadThresholdDb, suppression,
+                    suppression>0 || prerollEnabled);
             if (inputMeter != null) rawRmsDbfs = filterChain.vad().lastRmsDbfs();
             int volume = inputVolume;
             // Apply the user's linear gain after VAD and AGC, so AGC cannot undo the slider.
@@ -186,6 +189,7 @@ public class MicRecorder implements SafeCloseable {
 
     public void setInputVolume(int volume) { inputVolume = Math.max(0, Math.min(150, volume)); }
     public void setVadThresholdDb(int db) { vadThresholdDb = db; }
+    public void setNoiseStrength(int strength) { noiseStrength = Math.max(0, Math.min(100, strength)); }
     public int rawRmsDbfs() { return rawRmsDbfs; }
 
     /** 是否发送静音帧（默认 false，省带宽）。 */

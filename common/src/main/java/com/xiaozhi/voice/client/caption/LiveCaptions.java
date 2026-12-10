@@ -29,6 +29,7 @@ public final class LiveCaptions implements AutoCloseable {
     private final Map<UUID,Stream> active=new HashMap<>();
     private final Set<Stream> finishing=new HashSet<>();
     private final LinkedHashMap<UUID,Line> lines=new LinkedHashMap<>();
+    private final CaptionHistory history = new CaptionHistory();
     private final ScheduledExecutorService worker;
     private volatile List<Line> rendered=List.of();
     private volatile Status status=Status.READY;
@@ -48,6 +49,9 @@ public final class LiveCaptions implements AutoCloseable {
         worker.scheduleAtFixedRate(this::tick,0,5,TimeUnit.MILLISECONDS);
     }
     public List<Line> lines(){return paused||closed?List.of():rendered.stream().filter(l->!muted.contains(l.speaker())).toList();}
+    public List<Line> historyLines() { return closed ? List.of() : history.view(System.nanoTime()); }
+    public void configureHistory(CaptionSettings.History value) { history.configure(value, System.nanoTime()); }
+    public void clearHistory() { history.clear(); }
     public Status status(){return paused?Status.PAUSED:status;}
     public Diagnostics diagnostics(){return diagnostics;}
     private void publishDiagnostics(long now){
@@ -67,7 +71,7 @@ public final class LiveCaptions implements AutoCloseable {
         }
     }
     public void mute(UUID id,boolean value){
-        if(value){muted.add(id);inbox.removeIf(f->f.speaker().equals(id));}
+        if(value){muted.add(id);inbox.removeIf(f->f.speaker().equals(id));history.remove(id);}
         else muted.remove(id);
     }
     /** Drain the last audio and request a final result without accepting new input. */
@@ -75,10 +79,10 @@ public final class LiveCaptions implements AutoCloseable {
     public void pause(boolean value){paused=value;if(value)inbox.clear();}
     public void reset(){
         inbox.clear();
-        if(!closed)try{worker.execute(this::clear);}catch(RejectedExecutionException ignored){}
+        if(!closed)try{worker.execute(()->{clear();history.clear();});}catch(RejectedExecutionException ignored){}
     }
     @Override public void close(){
-        if(closed)return;closed=true;inbox.clear();rendered=List.of();
+        if(closed)return;closed=true;inbox.clear();rendered=List.of();history.clear();
         worker.execute(this::clear);worker.shutdown();
     }
     private void clear(){
@@ -142,7 +146,9 @@ public final class LiveCaptions implements AutoCloseable {
                 if(e.finalText())finalResults++;else partialResults++;
                 var current=active.get(s.id);
                 if(current!=null && current!=s && current.segment>=0)return;
-                lines.remove(s.id);lines.put(s.id,new Line(s.id,s.type,e.text(),e.finalText(),now+(e.finalText()?4700:2600)*MS));
+                var line = new Line(s.id,s.type,e.text(),e.finalText(),now+(e.finalText()?4700:2600)*MS);
+                lines.remove(s.id);lines.put(s.id,line);
+                if (!closed && !muted.contains(s.id)) history.add(line, now);
                 if(lines.size()>6) lines.remove(lines.keySet().iterator().next());
             }
         }

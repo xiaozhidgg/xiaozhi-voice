@@ -5,6 +5,8 @@ import com.xiaozhi.voice.client.HudLayout;
 import com.xiaozhi.voice.client.HudPosition;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import java.util.List;
 import java.util.UUID;
@@ -65,8 +67,27 @@ public final class VoiceHud {
         if (voice == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen instanceof VoiceHudEditScreen editor) { editor.face = face; return; }
+        if (mc.screen instanceof AbstractContainerScreen<?> || mc.options.hideGui || mc.player == null) return;
         render(gui, voice, face, false);
         if (mc.screen == null) VoiceCaptionHud.render(gui,voice);
+    }
+
+    /** Draw once after a container's background, slots, and tooltips. Does not handle input. */
+    public static void renderOverContainer(Screen screen, GuiGraphics gui, ClientManager voice, Face face) {
+        var mc = Minecraft.getInstance();
+        if (voice == null || mc.player == null || mc.options.hideGui || mc.screen != screen
+                || !(screen instanceof AbstractContainerScreen<?>)) return;
+        gui.flush();
+        var pose = gui.pose();
+        pose.pushPose();
+        try {
+            pose.translate(0, 0, 400);
+            render(gui, voice, face, false);
+            VoiceCaptionHud.render(gui, voice);
+            gui.flush();
+        } finally {
+            pose.popPose();
+        }
     }
 
     static void render(GuiGraphics gui, ClientManager voice, Face face, boolean preview) {

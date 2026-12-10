@@ -124,6 +124,16 @@ class ClientVoiceSettingsTest {
         assertEquals(0x001A2232,ClientVoiceSettings.panelColor(0xF01A2232,0));
     }
 
+    @Test void noiseSettingsKeepStrengthWhenDisabled() throws Exception {
+        var settings=new ClientVoiceSettings();
+        assertTrue(settings.noiseSuppression());assertEquals(100,settings.effectiveNoiseStrength());
+        settings.setNoiseSuppression(false,61);assertTrue(settings.save(dir));
+        var saved=new ClientVoiceSettings();saved.load(dir);
+        assertFalse(saved.noiseSuppression());assertEquals(0,saved.effectiveNoiseStrength());
+        assertEquals(61,saved.noiseStrength());
+        saved.setNoiseSuppression(true,saved.noiseStrength());assertEquals(61,saved.effectiveNoiseStrength());
+    }
+
     @Test void levelReflectsGainAndSaturatesWithoutWraparound() {
         byte[] halfScale = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
                 .putShort((short) 16384).putShort((short) -16384).array();

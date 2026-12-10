@@ -34,7 +34,9 @@ public class NoiseGate {
      * @param pcm      16-bit LE PCM，原地修改
      * @param isSpeech 该帧是否判定为语音
      */
-    public void process(byte[] pcm, boolean isSpeech) {
+    public void process(byte[] pcm, boolean isSpeech) { process(pcm,isSpeech,100); }
+
+    public void process(byte[] pcm, boolean isSpeech, int strength) {
         if (!enabled) {
             return;
         }
@@ -42,12 +44,10 @@ public class NoiseGate {
         double rate = target > currentGain ? attackRate : releaseRate;
         currentGain = currentGain * (1 - rate) + target * rate;
 
-        if (currentGain < SILENCE_THRESHOLD) {
-            currentGain = CLOSED;
-            PcmStats.clear(pcm);
-        } else if (currentGain < 0.999) {
-            PcmStats.scale(pcm, currentGain);
-        }
+        if (currentGain < SILENCE_THRESHOLD) currentGain = CLOSED;
+        double gain = 1.0 - (Math.max(0, Math.min(100, strength))/100.0)*(1.0-currentGain);
+        if (gain < SILENCE_THRESHOLD) PcmStats.clear(pcm);
+        else if (gain < 0.999) PcmStats.scale(pcm, gain);
         // currentGain ≈ 1.0 时不做任何处理，省一次遍历
     }
 

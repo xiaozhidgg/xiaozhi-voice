@@ -98,6 +98,13 @@ public final class FabricClient implements ClientEnvironment {
     private static void registerHud() {
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT
                 .register((gui, tickDelta) -> drawHud(gui));
+        net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>) {
+                // Screen init can repeat on resize; the Fabric per-screen event is reset on init.
+                net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen).register((current, gui, x, y, tickDelta) ->
+                        com.xiaozhi.voice.mc.client.VoiceHud.renderOverContainer(current, gui, manager, FabricClient::drawFace));
+            }
+        });
     }
 
     private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
@@ -172,12 +179,12 @@ public final class FabricClient implements ClientEnvironment {
 
     @Override
     public boolean isPushToTalkDown() {
-        return keyPushToTalk != null && keyPushToTalk.isDown();
+        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyPushToTalk);
     }
 
     @Override
     public boolean isWhisperDown() {
-        return keyWhisper != null && keyWhisper.isDown();
+        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyWhisper);
     }
 
     /**
