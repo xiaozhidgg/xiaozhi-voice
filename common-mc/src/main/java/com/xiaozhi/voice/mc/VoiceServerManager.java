@@ -26,6 +26,7 @@ import com.xiaozhi.voice.server.PlayerStateManager;
 import com.xiaozhi.voice.server.PlayerView;
 import com.xiaozhi.voice.server.VoiceServer;
 import net.minecraft.server.level.ServerPlayer;
+import io.netty.channel.local.LocalAddress;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -183,7 +184,7 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return true;
         }
         if (packet instanceof AdminConfigPacket.Request request) {
-            sender.sendToPlayer(player, configAdmin.handle(player.hasPermissions(2), request));
+            sender.sendToPlayer(player, configAdmin.handle(canEditVoiceConfig(player), request));
             return true;
         }
         if (packet instanceof GroupRangePacket range) {
@@ -199,6 +200,15 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return true;
         }
         return false;
+    }
+
+    /** Allow only the local host of an integrated server in addition to the original OP policy. */
+    private static boolean canEditVoiceConfig(ServerPlayer player) {
+        if (player.hasPermissions(2)) return true;
+        var server = player.getServer();
+        return server != null && !server.isDedicatedServer() && player.connection != null
+                && player.connection.getRemoteAddress() instanceof LocalAddress
+                && server.isSingleplayerOwner(player.getGameProfile());
     }
 
     private void handleHello(ServerPlayer player, HelloPacket hello) {

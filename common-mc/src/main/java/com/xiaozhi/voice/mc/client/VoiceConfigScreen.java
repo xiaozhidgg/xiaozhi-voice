@@ -5,6 +5,7 @@ import com.xiaozhi.voice.protocol.data.ApplyMode;
 import com.xiaozhi.voice.protocol.data.ConfigKey;
 import com.xiaozhi.voice.protocol.data.ValueKind;
 import com.xiaozhi.voice.protocol.packet.AdminConfigPacket.Action;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -15,7 +16,7 @@ import net.minecraft.util.FormattedCharSequence;
 import java.util.List;
 import java.util.Map;
 
-/** 原生 OP 配置页：列表与单项编辑，共用服务端配置定义；不触发聊天指令。 */
+/** 服务端语音配置页：由 OP 或单人世界房主使用，不触发聊天指令。 */
 final class VoiceConfigScreen extends Screen {
     private static final ConfigKey[] KEYS = ConfigKey.values();
     private static final int ROW_HEIGHT = 22;
@@ -51,9 +52,19 @@ final class VoiceConfigScreen extends Screen {
         }
     }
 
+    static boolean canEdit(Minecraft client) {
+        var player = client.player;
+        if (player == null) return false;
+        if (player.hasPermissions(2)) return true;
+        var server = client.getSingleplayerServer();
+        var connection = client.getConnection();
+        return server != null && connection != null && connection.getConnection().isMemoryConnection()
+                && server.isSingleplayerOwner(player.getGameProfile());
+    }
+
     @Override
     public void tick() {
-        if (minecraft.player == null || !minecraft.player.hasPermissions(2)) {
+        if (!canEdit(minecraft)) {
             minecraft.setScreen(null);
             return;
         }

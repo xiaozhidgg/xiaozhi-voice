@@ -27,7 +27,7 @@ public final class AdminConfigService {
     }
 
     public Response handle(boolean canEdit, Request request) {
-        if (!canEdit) return error(request, "只有 OP 可以查看和修改服务端语音配置");
+        if (!canEdit) return error(request, "只有 OP 或本地单人世界房主可以查看和修改服务端语音配置");
         try {
             if (request.action() != Action.READ) {
                 ConfigKey key = ConfigKey.byKey(request.key());

@@ -287,7 +287,7 @@ public final class VoiceGroupScreen extends Screen {
     }
 
     private boolean canOpenSettings() {
-        return minecraft.player != null && minecraft.player.hasPermissions(2) && voice.supportsAdminConfig();
+        return VoiceConfigScreen.canEdit(minecraft) && voice.supportsAdminConfig();
     }
 
     private void rebuild() {
