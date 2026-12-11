@@ -56,6 +56,11 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
 
     static void init() {
         instance = new NeoForgeClientBootstrap();
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderLevelStageEvent event) -> {
+            if (event.getStage() != net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
+            com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(NeoForgeVoice.clientManager(), event.getPoseStack(),
+                    Minecraft.getInstance().renderBuffers().bufferSource(), event.getCamera(), event.getFrustum(), event.getPartialTick().getGameTimeDeltaPartialTick(false));
+        });
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ScreenEvent.Render.Post e) ->
                 com.xiaozhi.voice.mc.client.VoiceHud.renderOverContainer(e.getScreen(), e.getGuiGraphics(),
                         NeoForgeVoice.clientManager(), NeoForgeClientBootstrap::drawFace));

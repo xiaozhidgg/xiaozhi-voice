@@ -58,6 +58,11 @@ final class ForgeClientBootstrap implements ClientEnvironment {
 
     static void init() {
         instance = new ForgeClientBootstrap();
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.RenderLevelStageEvent event) -> {
+            if (event.getStage() != net.minecraftforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
+            com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(ForgeVoice.clientManager(), event.getPoseStack(),
+                    Minecraft.getInstance().renderBuffers().bufferSource(), event.getCamera(), event.getFrustum(), event.getPartialTick());
+        });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.ScreenEvent.Render.Post e) ->
                 com.xiaozhi.voice.mc.client.VoiceHud.renderOverContainer(e.getScreen(), e.getGuiGraphics(),
                         ForgeVoice.clientManager(), ForgeClientBootstrap::drawFace));

@@ -214,6 +214,8 @@
   "screen.xiaozhi_voice.caption_history.back": "Back",
   "screen.xiaozhi_voice.caption.title": "Live Captions",
   "screen.xiaozhi_voice.caption.on": "Live Captions: On",
+  "screen.xiaozhi_voice.caption.display.screen": "Screen Captions: %s",
+  "screen.xiaozhi_voice.caption.display.bubbles": "Player Bubbles: %s",
   "screen.xiaozhi_voice.caption.off": "Live Captions: Off",
   "screen.xiaozhi_voice.caption.app_id": "XFYun APPID",
   "screen.xiaozhi_voice.caption.api_key": "XFYun APIKey",

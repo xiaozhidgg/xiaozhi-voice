@@ -214,6 +214,8 @@
   "screen.xiaozhi_voice.caption_history.back": "返回",
   "screen.xiaozhi_voice.caption.title": "实时字幕",
   "screen.xiaozhi_voice.caption.on": "实时字幕：开",
+  "screen.xiaozhi_voice.caption.display.screen": "屏幕字幕：%s",
+  "screen.xiaozhi_voice.caption.display.bubbles": "玩家头顶气泡：%s",
   "screen.xiaozhi_voice.caption.off": "实时字幕：关",
   "screen.xiaozhi_voice.caption.app_id": "讯飞 APPID",
   "screen.xiaozhi_voice.caption.api_key": "讯飞 APIKey",

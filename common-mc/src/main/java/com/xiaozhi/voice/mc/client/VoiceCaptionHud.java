@@ -60,6 +60,8 @@ final class VoiceCaptionHud {
     static VoiceHud.Bounds previewBounds(ClientManager voice,int width,int height){return layout(voice,width,height,true).bounds();}
     static void render(GuiGraphics gui,ClientManager voice){render(gui,voice,false);}
     static void render(GuiGraphics gui,ClientManager voice,boolean preview){
+        var settings = voice.clientSettings().captions();
+        if (!preview && (!settings.enabled() || !settings.display().screen())) return;
         var layout=layout(voice,gui.guiWidth(),gui.guiHeight(),preview);
         if(layout.rows().isEmpty())return;
         var font=Minecraft.getInstance().font;

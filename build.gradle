@@ -75,6 +75,8 @@ allprojects {
 
 // Minecraft 自带 LWJGL 核心和 OpenAL，但没有 Opus。仅打进 Opus 绑定和原生资源。
 configure(subprojects.findAll { it.name in ['fabric', 'forge', 'neoforge'] }) {
+    // Shared client code for Minecraft APIs that differ between the two game versions.
+    sourceSets.main.java.srcDir(rootProject.file('common-mc/src/' + rootProject.mcVersion.replace('.', '_') + '/java'))
     // Shared client artwork; a user resource pack can still override it under the mod namespace.
     tasks.named('processResources') {
         from(rootProject.file('common-mc/src/main/resources'))

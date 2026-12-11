@@ -9,6 +9,12 @@ public final class CaptionSettings {
     }
     public static final int WHITE = 0xFFFFFF, GREEN = 0x55FF55;
     private boolean enabled;
+    public record Display(boolean screen, boolean bubbles) {
+        public static final Display DEFAULT = new Display(true, false);
+    }
+    private Display display = Display.DEFAULT;
+    public Display display() { return display; }
+    public void setDisplay(Display value) { display = java.util.Objects.requireNonNull(value); }
     public record History(boolean enabled, int limit, int seconds) {
         public static final int MIN_LIMIT=1, MAX_LIMIT=30, MIN_SECONDS=5, MAX_SECONDS=120;
         public static final History DEFAULT = new History(false, 10, 15);
@@ -43,6 +49,8 @@ public final class CaptionSettings {
         colors[0] = nearby & WHITE; colors[1] = group & WHITE; colors[2] = whisper & WHITE;
     }
     public void read(Properties p) {
+        display = new Display(Boolean.parseBoolean(p.getProperty("captions.display.screen", "true")),
+                Boolean.parseBoolean(p.getProperty("captions.display.bubbles", "false")));
         history = new History(Boolean.parseBoolean(p.getProperty("captions.history.enabled","false")),
                 readNumber(p,"captions.history.limit",History.DEFAULT.limit()),
                 readNumber(p,"captions.history.seconds",History.DEFAULT.seconds()));
@@ -60,6 +68,8 @@ public final class CaptionSettings {
     }
     public void write(Properties p) {
         p.setProperty("captions.enabled", Boolean.toString(enabled));
+        p.setProperty("captions.display.screen", Boolean.toString(display.screen()));
+        p.setProperty("captions.display.bubbles", Boolean.toString(display.bubbles()));
         p.setProperty("captions.history.enabled", Boolean.toString(history.enabled()));
         p.setProperty("captions.history.limit", Integer.toString(history.limit()));
         p.setProperty("captions.history.seconds", Integer.toString(history.seconds()));

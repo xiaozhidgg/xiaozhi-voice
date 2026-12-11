@@ -93,6 +93,9 @@ public final class FabricClient implements ClientEnvironment {
 
     /** 左上角 HUD：说话的玩家头像（自己常驻）+ 名字 + 说话高亮。 */
     private static void registerHud() {
+        net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.AFTER_ENTITIES.register(context ->
+                com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(manager, context.matrixStack(),
+                        context.consumers(), context.camera(), context.frustum(), context.tickDelta()));
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT
                 .register((gui, tickDelta) -> drawHud(gui));
         net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {

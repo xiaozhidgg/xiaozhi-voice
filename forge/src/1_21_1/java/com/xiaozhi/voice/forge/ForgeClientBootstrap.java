@@ -59,6 +59,12 @@ final class ForgeClientBootstrap implements ClientEnvironment {
 
     static void init() {
         instance = new ForgeClientBootstrap();
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.RenderLevelStageEvent event) -> {
+            if (event.getStage() != net.minecraftforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
+            // Minecraft 1.21.1 already applies the view matrix to RenderSystem here.
+            com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(ForgeVoice.clientManager(), new com.mojang.blaze3d.vertex.PoseStack(),
+                    Minecraft.getInstance().renderBuffers().bufferSource(), event.getCamera(), event.getFrustum(), event.getPartialTick());
+        });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.ScreenEvent.Render.Post e) ->
                 com.xiaozhi.voice.mc.client.VoiceHud.renderOverContainer(e.getScreen(), e.getGuiGraphics(),
                         ForgeVoice.clientManager(), ForgeClientBootstrap::drawFace));

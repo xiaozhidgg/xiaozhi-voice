@@ -47,6 +47,27 @@ class CaptionTest {
         assertEquals(0x44FF22,restored.color(CaptionSettings.Channel.WHISPER));
         assertThrows(IllegalArgumentException.class,()->CaptionSettings.parseColor("blue"));
     }
+    @Test void displayModesAreIndependentAndOldConfigsKeepScreenCaptions() {
+        var p = new Properties();
+        p.setProperty("captions.enabled", "true");
+        p.setProperty("captions.xfyun.appId", "testApp");
+        p.setProperty("captions.xfyun.apiKey", "sample_key");
+        var cfg = new CaptionSettings();
+        cfg.read(p);
+        assertTrue(cfg.enabled());
+        assertEquals(new CaptionSettings.Display(true, false), cfg.display());
+        for (boolean screen : new boolean[]{false, true}) {
+            for (boolean bubbles : new boolean[]{false, true}) {
+                var display = new CaptionSettings.Display(screen, bubbles);
+                cfg.setDisplay(display);
+                cfg.write(p);
+                var restored = new CaptionSettings();
+                restored.read(p);
+                assertEquals(display, restored.display());
+                assertTrue(restored.enabled(), "Display choices do not change transcription opt-in");
+            }
+        }
+    }
     @Test void diagnosticErrorsIncludeOnlySafeCodes() throws Exception {
         XfyunRtasr.Open open=(app,key,cb)->{
             cb.accept(new XfyunRtasr.Event(XfyunRtasr.Kind.ERROR,0,false,"10106"));
