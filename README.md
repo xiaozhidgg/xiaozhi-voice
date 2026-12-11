@@ -14,6 +14,12 @@
 - **音频设置**：可切换麦克风与输出设备，调节输入、总音量和单人音量，单独静音玩家，并进行试听、校准和降噪调整。
 - **可调界面**：内置手绘主题。说话头像和字幕在背包等界面上也能看到，位置可分别拖动；「外观」里可调整头像显示、群员常驻和面板不透明度。
 
+## 游戏截图
+
+![Minecraft 玩家头顶的手绘主题字幕气泡，以及屏幕下方的实时字幕](docs/images/player-caption-bubble.png)
+
+图中同时开启了「玩家头顶气泡」和「屏幕字幕」，两种显示方式也可以单独开启。
+
 ## 安装
 
 1. 从 [Releases](../../releases/latest) 选择与你的 Minecraft 版本和加载器匹配的 JAR，放进客户端的 `mods` 目录。Fabric 另需 [Fabric API](https://modrinth.com/mod/fabric-api)。
