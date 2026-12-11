@@ -3,6 +3,7 @@ package com.xiaozhi.voice.mc.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.xiaozhi.voice.client.ClientManager;
+import com.xiaozhi.voice.client.caption.CaptionSettings;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -18,7 +19,9 @@ import org.joml.Matrix4f;
 public final class VoiceCaptionBubbles {
     private static final int MAX_RANGE = 32;
     private static final int MAX_LINE_WIDTH = 140, MAX_ROWS = 3, ROW_HEIGHT = 11;
-    private static final int EDGE = 0xFF65728A, PAPER = 0xFF1A2232;
+    // Paper and shadow sampled from the hand-drawn panel_client.png.
+    private static final int EDGE = 0xFF898881, PAPER = 0xFFFFFDF7;
+    private static final double MAX_INK_LUMINANCE = (luminance(PAPER) + 0.05) / 4.5 - 0.05;
     private VoiceCaptionBubbles() {}
 
     public static void render(ClientManager voice, PoseStack pose, MultiBufferSource buffers,
@@ -44,11 +47,35 @@ public final class VoiceCaptionBubbles {
                         position.z - origin.z);
                 pose.mulPose(mc.getEntityRenderDispatcher().cameraOrientation());
                 pose.scale(0.024f, -0.024f, 0.024f);
-                draw(mc.font, buffers, pose.last().pose(), line.text(), 0xFF000000 | settings.color(line.channel()));
+                draw(mc.font, buffers, pose.last().pose(), line.text(),
+                        bubbleInk(line.channel(), settings.color(line.channel())));
             } finally {
                 pose.popPose();
             }
         }
+    }
+
+    private static int bubbleInk(CaptionSettings.Channel channel, int rgb) {
+        if (rgb == CaptionSettings.defaultColor(channel)) {
+            return channel == CaptionSettings.Channel.WHISPER ? VoiceSkin.GREEN_INK : VoiceSkin.INK;
+        }
+        // Keep custom colors as set unless they need more contrast on light paper.
+        while (luminance(rgb) > MAX_INK_LUMINANCE) {
+            int r = (rgb >> 16 & 255) * 3 / 4;
+            int g = (rgb >> 8 & 255) * 3 / 4;
+            int b = (rgb & 255) * 3 / 4;
+            rgb = r << 16 | g << 8 | b;
+        }
+        return 0xFF000000 | rgb;
+    }
+
+    private static double luminance(int rgb) {
+        return 0.2126 * linear(rgb >> 16 & 255) + 0.7152 * linear(rgb >> 8 & 255) + 0.0722 * linear(rgb & 255);
+    }
+
+    private static double linear(int value) {
+        double srgb = value / 255.0;
+        return srgb <= 0.04045 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
     }
 
     private static void draw(Font font, MultiBufferSource buffers, Matrix4f matrix, String text, int color) {

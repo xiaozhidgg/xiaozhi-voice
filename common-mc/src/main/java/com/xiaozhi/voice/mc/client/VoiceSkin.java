@@ -15,6 +15,7 @@ import java.util.Map;
 
 /** Optional PNGs in the mod namespace. Missing textures retain vanilla widgets / drawn panels. */
 final class VoiceSkin {
+    static final int INK = 0xFF22201D, GREEN_INK = 0xFF275534;
     private static final Map<String,ResourceLocation> PATHS = new HashMap<>();
     private VoiceSkin() { }
     private static boolean draw(GuiGraphics gui, String name, int x, int y, int w, int h) {
@@ -51,8 +52,8 @@ final class VoiceSkin {
     }
     private static int panelInk(int formerColor) {
         return switch (formerColor) {
-            case 0xFFFFFFFF -> 0xFF22201D;
-            case 0xFFAAFFAA, 0xFFA9E0AC -> 0xFF275534;
+            case 0xFFFFFFFF -> INK;
+            case 0xFFAAFFAA, 0xFFA9E0AC -> GREEN_INK;
             case 0xFFFFAAAA, 0xFFFFDADA -> 0xFF8A2F2F;
             case 0xFFFFD099, 0xFFFFCA85, 0xFFFFCB83, 0xFFFFBD85, 0xFFFFD597, 0xFFFFD29B -> 0xFF68410D;
             default -> 0xFF3B3833;
@@ -84,7 +85,7 @@ final class VoiceSkin {
     }
     private static void widgetLabel(GuiGraphics gui,Component text,int x,int y,int w,int h,boolean active) {
         var font=Minecraft.getInstance().font;
-        gui.drawString(font,text,x+(w-font.width(text))/2,y+(h-8)/2,active?0xFF22201D:0xFF141414,false);
+        gui.drawString(font,text,x+(w-font.width(text))/2,y+(h-8)/2,active?INK:0xFF141414,false);
     }
     static Button button(int x,int y,int width,Component label,Runnable action) { return new ThemedButton(x,y,width,label,action); }
     private static final class ThemedButton extends Button {
