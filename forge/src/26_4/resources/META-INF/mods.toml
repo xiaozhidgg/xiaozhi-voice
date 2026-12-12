@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[67,68)"
+license="MIT"
+
+[[mods]]
+modId="xiaozhi_voice"
+namespace="xiaozhi-voice"
+version="${mod_version}"
+displayName="小志语音"
+logoFile = "assets/xiaozhi-voice/icon.png"
+description='''距离语音聊天：服务端单点配置、热重载、OP 游戏内 GUI、客户端自动同步'''
+
+[[dependencies.xiaozhi_voice]]
+    modId="forge"
+    mandatory=true
+    versionRange="[67.0.4,68)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.xiaozhi_voice]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[26.4]"
+    ordering="NONE"
+    side="BOTH"

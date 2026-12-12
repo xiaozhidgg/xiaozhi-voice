@@ -3,6 +3,7 @@
   "id": "${mod_id}",
   "version": "${mod_version}",
   "name": "${mod_name}",
+  "icon": "assets/xiaozhi-voice/icon.png",
   "description": "${mod_description}",
   "authors": [
     "xiaozhi"

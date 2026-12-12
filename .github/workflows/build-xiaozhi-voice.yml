@@ -103,6 +103,7 @@ jobs:
             com/xiaozhi/voice/mc/VoiceServerManager.class \
             com/xiaozhi/voice/mc/client/VoiceGroupScreen.class \
             com/xiaozhi/voice/mc/client/VoiceConfigScreen.class \
+            assets/xiaozhi-voice/icon.png \
             org/lwjgl/util/opus/Opus.class \
             windows/x64/org/lwjgl/opus/opus.dll \
             linux/x64/org/lwjgl/opus/libopus.so \
@@ -162,10 +163,35 @@ jobs:
             common/build/test-results/test/
           if-no-files-found: warn
 
-  # 打 tag（v*）时自动创建 Release 并附上 6 个平台的 jar
+  port264:
+    name: Minecraft 26.4 (Fabric, Forge, NeoForge)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build 26.4 universal jars
+        run: python tools/mc264/build.py --prepare
+      - name: Verify 26.4 classes, metadata, resources and SHA-256
+        run: python tools/mc264/verify.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaozhi-voice-26.4
+          path: build/port264/dist/*.jar
+          if-no-files-found: error
+
+  # 正式标签发布三个游戏版本 × 三种加载器
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ build, test ]
+    needs: [ build, test, port264 ]
     runs-on: ubuntu-latest
     name: create release
     permissions:
@@ -203,7 +229,7 @@ jobs:
         with:
           path: dist
           pattern: xiaozhi-voice-*
-          # 六个 artifact 合并到同一目录；jar 名带平台与 MC 版本，不会冲突
+          # 合并独立构建任务的输出，文件名同时包含加载器和游戏版本
           merge-multiple: true
 
       - name: Verify matrix and write SHA-256 manifest
@@ -213,11 +239,11 @@ jobs:
           cd dist
           version="${GITHUB_REF_NAME#v}"
           for loader in fabric forge neoforge; do
-            for mc in 1.20.1 1.21.1; do
+            for mc in 1.20.1 1.21.1 26.4; do
               test -s "xiaozhi-voice-$loader-$mc-$version.jar"
             done
           done
-          test "$(find . -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 6
+          test "$(find . -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 9
           sha256sum xiaozhi-voice-*.jar > SHA256SUMS.txt
 
       - name: Create release

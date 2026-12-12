@@ -2,7 +2,9 @@
 
 一个 Minecraft 游戏内语音 Mod。靠近队友就能聊天，组队后自动切换到组内语音，也可以把听到的话显示成实时字幕。
 
-**支持 Fabric、Forge、NeoForge，适用于 Minecraft 1.20.1 和 1.21.1。**
+**支持 Fabric、Forge、NeoForge，适用于 Minecraft Java 1.20.1、1.21.1 和 26.4。**
+
+26.4 使用 Java 25，参见[加载器版本和构建步骤](tools/mc264/README.md)。
 
 [下载 Mod](../../releases/latest) · [更新记录](../../releases) · [开发文档](docs/DEVELOPMENT.md)
 
