@@ -7,7 +7,7 @@ import com.xiaozhi.voice.client.ClientManager;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.server.PlayerView;
 import net.minecraft.client.KeyMapping;
-import com.mojang.blaze3d.platform.InputConstants;
+import com.xiaozhi.voice.mc.client.VoiceHoldKeys;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -38,12 +38,10 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
 
     /** 注册按键。只在客户端调用（服务端没有 KeyMapping）。 */
     static void registerKeys(RegisterKeyMappingsEvent event) {
-        keyPushToTalk = new KeyMapping("key.xiaozhi_voice.push_to_talk",
-                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_V,
-                "category.xiaozhi_voice");
-        keyWhisper = new KeyMapping("key.xiaozhi_voice.whisper",
-                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT,
-                "category.xiaozhi_voice");
+        keyPushToTalk = VoiceHoldKeys.create(
+                "key.xiaozhi_voice.push_to_talk", org.lwjgl.glfw.GLFW.GLFW_KEY_V, NeoForgeVoice::clientManager);
+        keyWhisper = VoiceHoldKeys.create(
+                "key.xiaozhi_voice.whisper", org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT, NeoForgeVoice::clientManager);
         event.register(keyPushToTalk);
         event.register(keyWhisper);
         keyGroups = VoiceGroupScreen.createKeyMapping();
@@ -58,6 +56,7 @@ final class NeoForgeClientBootstrap implements ClientEnvironment {
         instance = new NeoForgeClientBootstrap();
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderLevelStageEvent event) -> {
             if (event.getStage() != net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
+            VoiceHoldKeys.refresh(NeoForgeVoice.clientManager());
             com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(NeoForgeVoice.clientManager(), event.getPoseStack(),
                     Minecraft.getInstance().renderBuffers().bufferSource(), event.getCamera(), event.getFrustum(), event.getPartialTick().getGameTimeDeltaPartialTick(false));
         });
@@ -154,13 +153,18 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
     }
 
     @Override
+    public void scheduleVoiceTask(Runnable task) {
+        Minecraft.getInstance().execute(task);
+    }
+
+    @Override
     public boolean isPushToTalkDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyPushToTalk);
+        return VoiceHoldKeys.isDown(keyPushToTalk);
     }
 
     @Override
     public boolean isWhisperDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyWhisper);
+        return VoiceHoldKeys.isDown(keyWhisper);
     }
 
     @Override

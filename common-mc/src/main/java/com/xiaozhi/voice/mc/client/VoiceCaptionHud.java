@@ -22,21 +22,22 @@ final class VoiceCaptionHud {
         if(width<32||screenHeight<ROW_HEIGHT+4)return new Layout(rows,new VoiceHud.Bounds(0,0,0,0),0,0);
         var settings=voice.clientSettings().captions();
         if(preview) {
-            addRows(rows,VoiceHudEditScreen.text("move_caption_sample"),width,settings.color(CaptionSettings.Channel.NEARBY));
-        } else {
-            var live=voice.captionLines();
-            var feed=new ArrayList<>(live);
-            if (!mc.options.hideGui && !voice.isHearingDisabled() && voice.clientSettings().masterVolume()>0) {
-                feed.addAll(0, voice.captionHistory().stream().filter(line -> !live.contains(line)).toList());
-            }
-            for(int i=Math.max(0,feed.size()-3);i<feed.size();i++){
+            addRows(rows,VoiceHudEditScreen.text("move_caption_sample"),width,settings.color(CaptionSettings.Channel.NEARBY),
+                    Math.min(3,(screenHeight-4)/ROW_HEIGHT));
+        } else if (!mc.options.hideGui) {
+            var feed=voice.screenCaptions();
+            int capacity=(screenHeight-4)/ROW_HEIGHT;
+            int first=Math.max(0,feed.size()-capacity);
+            // Count utterances, not wrapped rows. Reserve one row for every older visible
+            // caption, giving the newest captions first use of any spare rows.
+            for(int i=feed.size()-1;i>=first;i--){
                 var item=feed.get(i);
-                addRows(rows,captionText(item),width,settings.color(item.channel()));
+                int available=capacity-rows.size()-(i-first);
+                addRows(rows,captionText(item),width,settings.color(item.channel()),Math.min(3,available));
             }
         }
         if(rows.isEmpty())return new Layout(rows,new VoiceHud.Bounds(0,0,0,0),0,0);
-        int maxRows=Math.max(1,Math.min(7,(screenHeight-4)/ROW_HEIGHT));
-        List<Row> visible=rows.subList(Math.max(0,rows.size()-maxRows),rows.size());
+        List<Row> visible=rows;
         int widest=visible.stream().mapToInt(row->font.width(row.text())).max().orElse(0)+8;
         int h=visible.size()*ROW_HEIGHT;
         var hud=voice.hudPosition();
@@ -52,9 +53,15 @@ final class VoiceCaptionHud {
         return Component.literal("["+name+"] "+item.text());
     }
 
-    private static void addRows(List<Row> rows,Component text,int width,int rgb) {
-        var pieces=Minecraft.getInstance().font.split(text,width-8);
-        for(int j=0;j<Math.min(3,pieces.size());j++)rows.add(new Row(pieces.get(j),0xFF000000|rgb));
+    private static void addRows(List<Row> rows,Component text,int width,int rgb,int available) {
+        var font=Minecraft.getInstance().font;
+        var pieces=font.split(text,width-8);
+        if (available==1 && pieces.size()>1) {
+            String shortText=font.plainSubstrByWidth(text.getString(),width-8-font.width("…"))+"…";
+            rows.add(0,new Row(Component.literal(shortText).getVisualOrderText(),0xFF000000|rgb));
+            return;
+        }
+        for(int j=Math.min(available,pieces.size())-1;j>=0;j--)rows.add(0,new Row(pieces.get(j),0xFF000000|rgb));
     }
 
     static VoiceHud.Bounds previewBounds(ClientManager voice,int width,int height){return layout(voice,width,height,true).bounds();}

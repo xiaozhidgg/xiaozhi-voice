@@ -124,6 +124,29 @@ class ClientVoiceSettingsTest {
         assertEquals(0x001A2232,ClientVoiceSettings.panelColor(0xF01A2232,0));
     }
 
+    @Test void aiIsOptInForNewAndExistingProfilesAndPersistsSeparately() throws Exception {
+        var settings = new ClientVoiceSettings();
+        assertFalse(settings.aiNoiseSuppression());
+        settings.setAiNoiseSuppression(true);
+        Files.writeString(dir.resolve("xiaozhi-voice-client.properties"), "voice.noiseStrength=62\n");
+        settings.load(dir);
+        assertFalse(settings.aiNoiseSuppression());
+        settings.setAiNoiseSuppression(true);
+        assertTrue(settings.save(dir));
+        settings.setNoiseSuppression(false, 62);
+        assertTrue(settings.save(dir));
+        var saved = new ClientVoiceSettings();
+        saved.load(dir);
+        assertTrue(saved.aiNoiseSuppression());
+        assertEquals(0, saved.effectiveNoiseStrength());
+        saved.setNoiseSuppression(true, saved.noiseStrength());
+        saved.setAiNoiseSuppression(false);
+        assertTrue(saved.save(dir));
+        settings.load(dir);
+        assertFalse(settings.aiNoiseSuppression());
+        assertEquals(62, settings.effectiveNoiseStrength());
+    }
+
     @Test void noiseSettingsKeepStrengthWhenDisabled() throws Exception {
         var settings=new ClientVoiceSettings();
         assertTrue(settings.noiseSuppression());assertEquals(100,settings.effectiveNoiseStrength());

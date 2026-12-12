@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -45,8 +46,8 @@ import java.util.function.LongSupplier;
  *        └───────── 重连/退服 ──────── FAILED ◀──认证失败──────────────┘
  * </pre>
  *
- * <p>线程模型：{@link #tick()} 必须在客户端主线程调用（OpenAL 约束），
- * 内部负责：收包播放、位置同步、保活、按键状态检测、重连退避。
+ * <p>线程模型：按键和渲染帧调用 {@link #onVoiceInput()}；UDP 收包合并唤醒主线程播放。
+ * {@link #tick()} 负责位置同步、保活、重连和两条快路径的兜底。三者都在客户端主线程执行。
  */
 public class ClientManager {
 
@@ -59,6 +60,8 @@ public class ClientManager {
     private static final long CONNECTION_TIMEOUT_MS = 10_000L;
     /** 为 MC 握手响应及 UDP 认证分别保留一段等待时间。 */
     private static final long HANDSHAKE_TIMEOUT_MS = 5_000L;
+    /** 防止持续收包时主线程的任务队列永远跑不空；超额帧由 tick 批量接管。 */
+    static final int MAX_PLAYBACK_WAKEUPS_PER_TICK = 16;
 
     public enum State {
         DISCONNECTED,
@@ -73,6 +76,7 @@ public class ClientManager {
 
     private volatile State state = State.DISCONNECTED;
     private volatile VoiceClient voiceClient;
+    private volatile int playbackWakeups; // 仅主线程写，接收线程读
     private final ClientVoiceSettings localSettings = new ClientVoiceSettings();
     private volatile boolean microphoneMuted, hearingDisabled;
     private volatile Monitor monitor = Monitor.NONE;
@@ -418,6 +422,7 @@ public class ClientManager {
         state = State.CONNECTING;
         authDeadline = clock.getAsLong() + HANDSHAKE_TIMEOUT_MS;
         voiceClient = createVoiceClient(playerId);
+        installPlaybackWakeup(voiceClient);
         try {
             voiceClient.connect(voiceAddress, secret);
             // 密钥一次性，用掉就清空，重连要重新申请
@@ -429,6 +434,34 @@ public class ClientManager {
     }
 
     VoiceClient createVoiceClient(UUID id) { return new VoiceClient(id); }
+
+    private void installPlaybackWakeup(VoiceClient link) {
+        playbackWakeups = 0;
+        Thread main = Thread.currentThread();
+        AtomicBoolean pending = new AtomicBoolean();
+        Runnable play = () -> {
+            // 错误地内联到接收线程的实现退回 tick，绝不在该线程访问游戏或 OpenAL。
+            if (Thread.currentThread() != main || voiceClient != link) return;
+            playbackWakeups++;
+            // 先释放再取队列快照：消费期间到达的新帧仍能唤醒一次，主线程不递归投递。
+            pending.set(false);
+            if (!link.isConnected() || env.localPlayer() == null) return;
+            playIncoming(link);
+        };
+        link.onAudioReady(() -> {
+            if (voiceClient != link || !pending.compareAndSet(false, true)) return;
+            if (playbackWakeups >= MAX_PLAYBACK_WAKEUPS_PER_TICK) {
+                pending.set(false);
+                return;
+            }
+            try {
+                env.scheduleVoiceTask(play);
+            } catch (RuntimeException unavailable) {
+                pending.set(false);
+                LOG.debug("提交语音播放任务失败，等待 tick", unavailable);
+            }
+        });
+    }
 
     private void disconnectVoice() {
         keepAliveGraceUntil = lastKeepAlive = 0;
@@ -473,6 +506,22 @@ public class ClientManager {
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
     }
 
+    /**
+     * 主线程在按键变化和每帧调用。只读平台过滤后的按键（含界面、失焦），
+     * 不推进握手、重连、保活或音频设备维护。
+     */
+    public void onVoiceInput() {
+        if (state != State.CONNECTED) return;
+        if (voiceClient == null || !voiceClient.isConnected() || env.localPlayer() == null) {
+            if (whisperReported || talking || isMicrophoneTesting() || recorder != null && recorder.isRecording()) {
+                stopCapture();
+                whisperReported = whispering = false;
+            }
+            return;
+        }
+        updateTalking();
+    }
+
     // ── 主线程 tick ─────────────────────────────────────────
 
     /**
@@ -482,6 +531,7 @@ public class ClientManager {
      * 发送保活、处理重连。
      */
     public void tick() {
+        playbackWakeups = 0;
         if (env.localPlayer() == null) {
             // 不在世界里，停止一切
             if (state != State.DISCONNECTED || isMicrophoneTesting() || hasCaptionMicTest()) {
@@ -508,7 +558,7 @@ public class ClientManager {
 
         // 播放音频（必须在主线程）
         speakerDecoders.expire(now);
-        playIncoming();
+        playIncoming(voiceClient);
 
         // 更新监听者位置
         updateListener();
@@ -570,14 +620,19 @@ public class ClientManager {
         sendHello();
     }
 
-    private void playIncoming() {
-        if (voiceClient == null || audioEngine == null) {
-            return;
-        }
-        voiceClient.drainIncoming(this::playSound);
+    private void playIncoming(VoiceClient link) {
+        link.drainLoopback(frame -> {
+            var packet = frame.packet();
+            long elapsed = frame.receivedNanos() - packet.sentNanos();
+            if (monitor == Monitor.SERVER && packet.token() == monitorToken && elapsed >= 0 && elapsed <= 2_000_000_000L) {
+                echoRttMs = elapsed / 1_000_000L;
+                playMonitor(packet.opus());
+            }
+        });
+        link.drainIncoming(this::playSound);
     }
 
-    private void playSound(UdpSoundPacket sound) {
+    void playSound(UdpSoundPacket sound) {
         if (audioEngine == null) {
             return;
         }
@@ -706,7 +761,7 @@ public class ClientManager {
         MicRecorder capture = new Sink().source;
         configureEncoder(capture);
         capture.setInputVolume(localSettings.microphoneVolume());
-        capture.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        configureNoise(capture);
         return capture;
     }
 
@@ -737,13 +792,17 @@ public class ClientManager {
 
     public ClientVoiceSettings clientSettings() { return localSettings; }
     public List<LiveCaptions.Line> captionLines() { return captions == null ? List.of() : captions.lines(); }
-    public List<LiveCaptions.Line> captionHistory() { return captions == null ? List.of() : captions.historyLines(); }
-    public void configureCaptionHistory(CaptionSettings.History history) {
-        localSettings.captions().setHistory(history);
-        localSettings.markCaptionsDirty();
-        if (captions != null) captions.configureHistory(history);
+    public List<LiveCaptions.Line> screenCaptions() {
+        var current = captions;
+        return current == null || hearingDisabled || localSettings.masterVolume() == 0
+                ? List.of() : current.screenLines();
     }
-    public void clearCaptionHistory() { if (captions != null) captions.clearHistory(); }
+    public void configureScreenCaptions(CaptionSettings.Retention retention) {
+        var settings = localSettings.captions();
+        settings.setRetention(retention);
+        localSettings.markCaptionsDirty();
+        if (captions != null) captions.configureScreen(settings.display().screen(), retention);
+    }
     public LiveCaptions.Status captionStatus() { return captions == null ? LiveCaptions.Status.OFF : captions.status(); }
     public LiveCaptions.Diagnostics captionDiagnostics() { return captions == null ? LiveCaptions.Diagnostics.OFF : captions.diagnostics(); }
     public boolean captionMicActive() { return captionMicActive; }
@@ -793,7 +852,7 @@ public class ClientManager {
         if (settings.enabled() && settings.ready()) {
             try {
                 captions = new LiveCaptions(settings.appId(), settings.apiKey());
-                captions.configureHistory(settings.history());
+                captions.configureScreen(settings.display().screen(), settings.retention());
                 captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
             } catch (RuntimeException | LinkageError error) { env.notifyError("实时字幕初始化失败"); }
         }
@@ -848,10 +907,29 @@ public class ClientManager {
         return true;
     }
 
+    /** 设置界面显示当前采集链的实际降噪后端；测试期间优先显示测试录音器。 */
+    public String noiseBackend() {
+        if (localSettings.effectiveNoiseStrength() == 0) return "Off";
+        MicRecorder capture = activeRecorder();
+        return capture == null ? "Idle" : capture.filterChain().noiseBackend();
+    }
+
     public void setNoiseSuppression(boolean enabled,int strength) {
         localSettings.setNoiseSuppression(enabled,strength);
-        if (recorder != null) recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
-        if (testRecorder != null) testRecorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        configureNoise(recorder);
+        configureNoise(testRecorder);
+    }
+
+    public void setAiNoiseSuppression(boolean enabled) {
+        localSettings.setAiNoiseSuppression(enabled);
+        configureNoise(recorder);
+        configureNoise(testRecorder);
+    }
+
+    private void configureNoise(MicRecorder capture) {
+        if (capture == null) return;
+        capture.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        capture.setAiEnabled(localSettings.aiNoiseSuppression());
     }
 
     public void setMicrophoneVolume(int percent) {
@@ -909,7 +987,7 @@ public class ClientManager {
 
     public boolean isMicrophoneTesting() { return testRecorder != null; }
 
-    /** 测试单独使用一个编码器和回调，与正常发言互斥；结束后仅由下一 tick 恢复发言。 */
+    /** 测试单独使用一个编码器和回调，与正常发言互斥；结束后由下次按键检查恢复发言。 */
     public boolean setMicrophoneTest(boolean enabled) {
         if (enabled == isMicrophoneTesting()) return enabled;
         if (enabled) {
@@ -921,9 +999,10 @@ public class ClientManager {
             talking = false;
             try {
                 testRecorder = createCapture(microphone);
-                testRecorder.setVadThresholdDb("VOICE_ACTIVITY".equals(effectiveActivation())
-                        ? localSettings.activationThresholdDb() : 0);
-                testRecorder.setPrerollEnabled(captionMicActive || monitor != Monitor.NONE);
+                boolean voiceActivated = "VOICE_ACTIVITY".equals(effectiveActivation());
+                testRecorder.setVadThresholdDb(voiceActivated ? localSettings.activationThresholdDb() : 0);
+                // 试听与实际发言走同一条门控路径；字幕测试仍须检测句间停顿。
+                testRecorder.setPrerollEnabled(captionMicActive || voiceActivated);
                 refreshMicMeter();
                 testRecorder.start();
                 if (testRecorder.isRecording()) return true;
@@ -1003,15 +1082,6 @@ public class ClientManager {
 
     private void serviceMicrophoneTools(long now) {
         if (captionMicActive && now>=captionMicDeadline) stopCaptionMicCapture();
-        var link = voiceClient;
-        if (link != null) link.drainLoopback(frame -> {
-            var packet = frame.packet();
-            long elapsed = frame.receivedNanos() - packet.sentNanos();
-            if (monitor == Monitor.SERVER && packet.token() == monitorToken && elapsed >= 0 && elapsed <= 2_000_000_000L) {
-                echoRttMs = elapsed / 1_000_000L;
-                playMonitor(packet.opus());
-            }
-        });
         if (!isMicrophoneTesting()) return;
         var measurement = calibration;
         if (!canCapture() || !testRecorder.isRecording()

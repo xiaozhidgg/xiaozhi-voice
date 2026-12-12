@@ -7,7 +7,7 @@ import com.xiaozhi.voice.client.ClientManager;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.server.PlayerView;
 import net.minecraft.client.KeyMapping;
-import com.mojang.blaze3d.platform.InputConstants;
+import com.xiaozhi.voice.mc.client.VoiceHoldKeys;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -41,12 +41,10 @@ final class ForgeClientBootstrap implements ClientEnvironment {
      * <p>只在客户端调用（服务端没有 KeyMapping，也没有这个事件）。
      */
     static void registerKeys(RegisterKeyMappingsEvent event) {
-        keyPushToTalk = new KeyMapping("key.xiaozhi_voice.push_to_talk",
-                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_V,
-                "category.xiaozhi_voice");
-        keyWhisper = new KeyMapping("key.xiaozhi_voice.whisper",
-                InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT,
-                "category.xiaozhi_voice");
+        keyPushToTalk = VoiceHoldKeys.create(
+                "key.xiaozhi_voice.push_to_talk", org.lwjgl.glfw.GLFW.GLFW_KEY_V, ForgeVoice::clientManager);
+        keyWhisper = VoiceHoldKeys.create(
+                "key.xiaozhi_voice.whisper", org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT, ForgeVoice::clientManager);
         event.register(keyPushToTalk);
         event.register(keyWhisper);
         keyGroups = VoiceGroupScreen.createKeyMapping();
@@ -62,6 +60,7 @@ final class ForgeClientBootstrap implements ClientEnvironment {
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.RenderLevelStageEvent event) -> {
             if (event.getStage() != net.minecraftforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
             // Minecraft 1.21.1 already applies the view matrix to RenderSystem here.
+            VoiceHoldKeys.refresh(ForgeVoice.clientManager());
             com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(ForgeVoice.clientManager(), new com.mojang.blaze3d.vertex.PoseStack(),
                     Minecraft.getInstance().renderBuffers().bufferSource(), event.getCamera(), event.getFrustum(), event.getPartialTick());
         });
@@ -160,13 +159,18 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
     }
 
     @Override
+    public void scheduleVoiceTask(Runnable task) {
+        Minecraft.getInstance().execute(task);
+    }
+
+    @Override
     public boolean isPushToTalkDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyPushToTalk);
+        return VoiceHoldKeys.isDown(keyPushToTalk);
     }
 
     @Override
     public boolean isWhisperDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyWhisper);
+        return VoiceHoldKeys.isDown(keyWhisper);
     }
 
     @Override

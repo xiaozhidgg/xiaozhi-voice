@@ -21,7 +21,7 @@ import java.util.function.Consumer;
  *   <li>串行化启停与关闭，采集线程按会话代数丢弃过期帧</li>
  *   <li>停止时异步释放底层线路，不等待录音线程或发送尾部静音包</li>
  *   <li>编码结果为空（编码失败）时跳过，不发送空包</li>
- *   <li><b>新增</b>滤波链：VAD + AGC + 噪声门，非语音帧不发包省带宽</li>
+ *   <li>按键模式连续发送降噪结果，语音激活模式用 VAD、预录和噪声门控制发送</li>
  * </ul>
  */
 public class MicRecorder implements SafeCloseable {
@@ -42,11 +42,8 @@ public class MicRecorder implements SafeCloseable {
     /**
      * 静音帧是否也发送。
      *
-     * <p>默认 false：不说话时完全不发，省带宽（语音从 ~400kbps 降到实际说话时才占）。
-     * 对端靠"没数据就停播"处理间隙，下一个语音包到达时继续，类似电话。
-     *
-     * <p>设为 true 则保持时间轴连续（每帧都发，包括静音），
-     * 代价是静音时也有约 20kbps 的固定开销。
+     * <p>默认 false：语音激活模式关门后停发。为 true 时即使门已关闭也发送静音帧。
+     * 按键模式始终由按键控制采集，在按住期间连续发送。
      */
     private volatile boolean sendSilenceFrames = false;
 
@@ -56,6 +53,7 @@ public class MicRecorder implements SafeCloseable {
     private volatile int inputVolume = 100;
     private volatile int vadThresholdDb;
     private volatile int noiseStrength = 100;
+    private volatile boolean aiEnabled;
     private volatile int rawRmsDbfs = -96;
 
     private volatile boolean closed;
@@ -96,6 +94,7 @@ public class MicRecorder implements SafeCloseable {
                 synchronized (this) {
                     if (isCurrent(recording)) stop();
                 }
+                filterChain.reset();
             }
         });
     }
@@ -111,7 +110,7 @@ public class MicRecorder implements SafeCloseable {
         filterChain.reset();
         encoder.reset();
         byte[] pcm = new byte[AudioFormat.FRAME_BYTES];
-        byte[] raw = new byte[AudioFormat.FRAME_BYTES];
+        byte[] preGate = new byte[AudioFormat.FRAME_BYTES];
         VoicePreroll preroll = new VoicePreroll();
         long epoch = prerollEpoch.get();
         while (isCurrent(recording) && !Thread.currentThread().isInterrupted()) {
@@ -124,6 +123,8 @@ public class MicRecorder implements SafeCloseable {
             if (epoch != currentEpoch) {
                 preroll.clear();
                 microphone.flush();
+                // Discard delayed model samples across mute, group and mode boundaries.
+                filterChain.reset();
                 encoder.reset();
                 epoch = currentEpoch;
             }
@@ -133,11 +134,13 @@ public class MicRecorder implements SafeCloseable {
             }
             if (!isCurrent(recording)) break;
             if (currentEpoch != prerollEpoch.get()) continue;
-            boolean keepOnset = prerollEnabled && inputVolume > 0;
-            if (keepOnset) System.arraycopy(pcm, 0, raw, 0, pcm.length);
+            // 语音激活依靠门控和预录；按键模式由按键本身决定起止，不能再让 VAD 切掉音频。
+            boolean voiceActivated = prerollEnabled;
+            boolean keepOnset = voiceActivated && inputVolume > 0;
             int suppression = noiseStrength;
+            filterChain.setAiEnabled(aiEnabled);
             MicFilterChain.Result result = filterChain.process(pcm, vadThresholdDb, suppression,
-                    suppression > 0 || prerollEnabled);
+                    voiceActivated, keepOnset ? preGate : null);
             Consumer<byte[]> meter = inputMeter;
             if (!isCurrent(recording) || currentEpoch != prerollEpoch.get()) continue;
             if (meter != null) rawRmsDbfs = filterChain.vad().lastRmsDbfs();
@@ -149,7 +152,7 @@ public class MicRecorder implements SafeCloseable {
             if (volume == 0 || currentEpoch != prerollEpoch.get()) { preroll.clear(); continue; }
 
             if (!result.shouldSend() && !sendSilenceFrames) {
-                if (keepOnset) preroll.add(raw);
+                if (keepOnset) preroll.add(preGate);
                 continue;
             }
             if (keepOnset && result.isSpeech()) preroll.drain(frame -> {
@@ -160,7 +163,7 @@ public class MicRecorder implements SafeCloseable {
             sendFrame(pcm, recording, currentEpoch);
         }
         preroll.clear();
-        java.util.Arrays.fill(raw, (byte) 0);
+        java.util.Arrays.fill(preGate, (byte) 0);
     }
 
     private boolean isCurrent(long recording) { return running && generation == recording; }
@@ -236,7 +239,19 @@ public class MicRecorder implements SafeCloseable {
         if (inputVolume == 0) stop();
     }
     public void setVadThresholdDb(int db) { vadThresholdDb = db; }
-    public void setNoiseStrength(int strength) { noiseStrength = Math.max(0, Math.min(100, strength)); }
+    /** 录音线程在帧边界切换，不让客户端主线程等待 native 推理。 */
+    public void setAiEnabled(boolean enabled) {
+        if (aiEnabled != enabled) {
+            aiEnabled = enabled;
+            discardPreroll();
+        }
+    }
+    public void setNoiseStrength(int strength) {
+        int next = Math.max(0, Math.min(100, strength));
+        boolean switchPath = (noiseStrength == 0) != (next == 0);
+        noiseStrength = next;
+        if (switchPath) discardPreroll();
+    }
     public int rawRmsDbfs() { return rawRmsDbfs; }
 
     /** 是否发送静音帧（默认 false，省带宽）。 */
@@ -256,7 +271,10 @@ public class MicRecorder implements SafeCloseable {
         }
         closed = true;
         stop();
-        executor.execute(encoder::close);
+        executor.execute(() -> {
+            try { filterChain.close(); }
+            finally { encoder.close(); }
+        });
         executor.shutdown();
     }
 }

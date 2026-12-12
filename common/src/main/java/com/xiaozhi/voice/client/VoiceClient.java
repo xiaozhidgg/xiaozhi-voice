@@ -63,7 +63,8 @@ public class VoiceClient {
     private final LinkedBlockingQueue<ReceivedSound> incoming =
             new LinkedBlockingQueue<>(QUEUE_CAPACITY);
     public record EchoFrame(UdpLoopbackPacket packet, long receivedNanos) { }
-    private final LinkedBlockingQueue<EchoFrame> echoes = new LinkedBlockingQueue<>(64);
+    private final LinkedBlockingQueue<EchoFrame> echoes = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
+    private Runnable audioReady = () -> {};
     private final AtomicReference<State> state = new AtomicReference<>(State.DISCONNECTED);
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicLong sendSequence = new AtomicLong(0);
@@ -98,6 +99,11 @@ public class VoiceClient {
         this.playerId = playerId;
     }
 
+    /** 在 connect 之前设置；只通知有新音频，接收线程不执行播放。 */
+    void onAudioReady(Runnable callback) {
+        audioReady = callback;
+    }
+
     // ── 连接 ────────────────────────────────────────────────
 
     /**
@@ -107,7 +113,7 @@ public class VoiceClient {
      * @param secret  从 {@code SecretPacket} 拿到的密钥
      * @throws IOException socket 打开失败
      */
-    public void connect(InetSocketAddress address, byte[] secret) throws IOException {
+    public synchronized void connect(InetSocketAddress address, byte[] secret) throws IOException {
         disconnect();
         this.serverAddress = address;
         this.key = secret;
@@ -124,7 +130,7 @@ public class VoiceClient {
         UdpAuthPacket auth = new UdpAuthPacket(Protocol.VERSION, playerId, secret, authNonce);
         sendPlain(auth);
 
-        receiver = new Thread(this::receiveLoop, "xiaozhi-voice-udp-client");
+        receiver = new Thread(() -> receiveLoop(s), "xiaozhi-voice-udp-client");
         receiver.setDaemon(true);
         receiver.start();
 
@@ -132,7 +138,7 @@ public class VoiceClient {
     }
 
     /** 断开连接，释放 socket。 */
-    public void disconnect() {
+    public synchronized void disconnect() {
         if (!running.compareAndSet(true, false)) {
             return;
         }
@@ -170,15 +176,21 @@ public class VoiceClient {
 
     // ── 接收 ────────────────────────────────────────────────
 
-    private void receiveLoop() {
+    private void receiveLoop(DatagramSocket source) {
         byte[] buffer = new byte[RECV_BUFFER];
-        while (running.get()) {
+        while (socket == source) {
             try {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                socket.receive(packet);
+                source.receive(packet);
                 if (!packet.getSocketAddress().equals(serverAddress)) continue;
                 byte[] data = java.util.Arrays.copyOf(packet.getData(), packet.getLength());
-                handleDatagram(data);
+                // 即使复用同一个 VoiceClient 重连，旧线程也不能修改新会话的队列或认证状态。
+                synchronized (this) {
+                    if (socket != source) return;
+                    if (!handleDatagram(data)) continue;
+                }
+                // 在锁外通知；调度器即便失效也不影响入队或 tick 兜底。
+                audioReady.run();
             } catch (IOException e) {
                 if (running.get()) {
                     LOG.debug("接收失败: {}", e.getMessage());
@@ -189,9 +201,9 @@ public class VoiceClient {
         }
     }
 
-    private void handleDatagram(byte[] data) {
+    private boolean handleDatagram(byte[] data) {
         if (data.length < 2) {
-            return;
+            return false;
         }
         byte flag = data[0];
         UdpPacket packet;
@@ -200,7 +212,7 @@ public class VoiceClient {
                     java.util.Arrays.copyOfRange(data, 1, data.length));
         } else if (flag == FLAG_ENCRYPTED) {
             if (data.length < 9 || key == null) {
-                return;
+                return false;
             }
             long seq = readLong(data, 1);
             byte[] cipher = java.util.Arrays.copyOfRange(data, 9, data.length);
@@ -209,10 +221,10 @@ public class VoiceClient {
                 udpSequence.received(seq);
             } catch (ProtocolException e) {
                 // 解密失败（密钥不对或包被篡改），丢弃
-                return;
+                return false;
             }
         } else {
-            return;
+            return false;
         }
 
         if (flag == FLAG_PLAIN) {
@@ -221,24 +233,25 @@ public class VoiceClient {
                 lastReceiveTime = System.currentTimeMillis();
                 handleAuthAck(ack);
             }
-            return;
+            return false;
         }
-        if (state.get() != State.CONNECTED) return;
+        if (state.get() != State.CONNECTED) return false;
         lastReceiveTime = System.currentTimeMillis();
 
         if (packet instanceof UdpSoundPacket sound) {
-            if (state.get() == State.CONNECTED) {
-                audioReceived.incrementAndGet();
-                // 队列满时丢弃最旧的包——语音场景下新数据比旧数据重要
-                var frame = new ReceivedSound(sound, System.nanoTime());
-                if (!incoming.offer(frame)) {
-                    if (incoming.poll() != null) audioQueueDrops.incrementAndGet();
-                    if (!incoming.offer(frame)) audioQueueDrops.incrementAndGet();
-                }
+            audioReceived.incrementAndGet();
+            // 队列满时丢弃最旧的包——语音场景下新数据比旧数据重要
+            var frame = new ReceivedSound(sound, System.nanoTime());
+            if (!incoming.offer(frame)) {
+                if (incoming.poll() != null) audioQueueDrops.incrementAndGet();
+                if (!incoming.offer(frame)) { audioQueueDrops.incrementAndGet(); return false; }
             }
-        } else if (packet instanceof UdpLoopbackPacket echo && flag == FLAG_ENCRYPTED && isConnected()) {
+            return true;
+        } else if (packet instanceof UdpLoopbackPacket echo) {
             var frame = new EchoFrame(echo, System.nanoTime());
-            if (!echoes.offer(frame)) { echoes.poll(); echoes.offer(frame); }
+            if (echoes.offer(frame)) return true;
+            echoes.poll();
+            return echoes.offer(frame);
         } else if (packet instanceof UdpKeepAlivePacket ping) {
             long sample = lastReceiveTime - ping.timestamp();
             if (sample >= 0 && sample < 60_000) {
@@ -246,6 +259,7 @@ public class VoiceClient {
                 keepAliveRtt = sample;
             }
         }
+        return false;
     }
 
     private void handleAuthAck(UdpAuthAckPacket ack) {
@@ -271,7 +285,7 @@ public class VoiceClient {
     }
 
     /**
-     * 取出所有待处理音频包。
+     * 按调用时的队列长度限制本批工作量，不追赶并发到达的新包。
      *
      * <p>必须在客户端主线程调用（OpenAL 的线程约束）。
      *
@@ -281,7 +295,7 @@ public class VoiceClient {
     public int drainIncoming(java.util.function.Consumer<UdpSoundPacket> consumer) {
         int count = 0;
         ReceivedSound p;
-        while ((p = incoming.poll()) != null) {
+        for (int left = incoming.size(); left > 0 && (p = incoming.poll()) != null; left--) {
             if (System.nanoTime() - p.receivedAt() > MAX_AUDIO_AGE_NANOS) {
                 staleAudioDrops.incrementAndGet();
                 continue;
@@ -311,7 +325,9 @@ public class VoiceClient {
 
     public void drainLoopback(java.util.function.Consumer<EchoFrame> consumer) {
         EchoFrame frame;
-        while ((frame = echoes.poll()) != null) if (System.nanoTime() - frame.receivedNanos() <= MAX_AUDIO_AGE_NANOS) consumer.accept(frame);
+        for (int left = echoes.size(); left > 0 && (frame = echoes.poll()) != null; left--) {
+            if (System.nanoTime() - frame.receivedNanos() <= MAX_AUDIO_AGE_NANOS) consumer.accept(frame);
+        }
     }
 
     /** 发送保活。由主线程定时调用。 */

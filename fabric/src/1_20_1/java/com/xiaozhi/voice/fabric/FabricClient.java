@@ -12,7 +12,7 @@ import com.xiaozhi.voice.server.PlayerView;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.KeyMapping;
-import com.mojang.blaze3d.platform.InputConstants;
+import com.xiaozhi.voice.mc.client.VoiceHoldKeys;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -92,6 +92,7 @@ public final class FabricClient implements ClientEnvironment {
 
     /** 左上角 HUD：说话的玩家头像（自己常驻）+ 名字 + 说话高亮。 */
     private static void registerHud() {
+        net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.START.register(context -> VoiceHoldKeys.refresh(manager));
         net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.AFTER_ENTITIES.register(context ->
                 com.xiaozhi.voice.mc.client.VoiceCaptionBubbles.render(manager, context.matrixStack(),
                         context.consumers(), context.camera(), context.frustum(), context.tickDelta()));
@@ -172,13 +173,18 @@ public final class FabricClient implements ClientEnvironment {
     }
 
     @Override
+    public void scheduleVoiceTask(Runnable task) {
+        Minecraft.getInstance().execute(task);
+    }
+
+    @Override
     public boolean isPushToTalkDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyPushToTalk);
+        return VoiceHoldKeys.isDown(keyPushToTalk);
     }
 
     @Override
     public boolean isWhisperDown() {
-        return com.xiaozhi.voice.mc.client.VoiceHoldKeys.isDown(keyWhisper);
+        return VoiceHoldKeys.isDown(keyWhisper);
     }
 
     /**
@@ -193,16 +199,10 @@ public final class FabricClient implements ClientEnvironment {
     public static void registerKeys() {
         keyGroups = KeyBindingHelper.registerKeyBinding(VoiceGroupScreen.createKeyMapping());
         com.xiaozhi.voice.mc.client.VoiceQuickControls.register(KeyBindingHelper::registerKeyBinding);
-        keyPushToTalk = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-                "key.xiaozhi_voice.push_to_talk",
-                InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_V,
-                "category.xiaozhi_voice"));
-        keyWhisper = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-                "key.xiaozhi_voice.whisper",
-                InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_LEFT_ALT,
-                "category.xiaozhi_voice"));
+        keyPushToTalk = KeyBindingHelper.registerKeyBinding(VoiceHoldKeys.create(
+                "key.xiaozhi_voice.push_to_talk", GLFW.GLFW_KEY_V, () -> manager));
+        keyWhisper = KeyBindingHelper.registerKeyBinding(VoiceHoldKeys.create(
+                "key.xiaozhi_voice.whisper", GLFW.GLFW_KEY_LEFT_ALT, () -> manager));
     }
 
     @Override

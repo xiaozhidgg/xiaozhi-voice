@@ -5,7 +5,7 @@ package com.xiaozhi.voice.audio.filter;
  *
  * <p>判断当前帧是否有人在说话。用途：
  * <ul>
- *   <li>按键说话模式下，没说话的帧不发包——省带宽，也避免把环境噪声传出去</li>
+ *   <li>按键说话模式只提供语音指示和增益依据，不参与开关麦</li>
  *   <li>语音激活模式（免按键）下，靠它自动开始/结束发送</li>
  * </ul>
  *
@@ -35,7 +35,7 @@ public class VoiceActivityDetector {
     /** 判定开始说话所需的连续语音帧数。 */
     private int startFrames = 2;
     /** 判定结束说话所需的连续静音帧数（挂起时长）。 */
-    private int endFrames = 10;
+    private int endFrames = 16; // 320 ms，短停顿和弱尾音不立即关门
     /** 噪声底跟踪速度：越小越稳但适应越慢。 */
     private double noiseFloorAdaptRate = 0.02;
     /** 噪声底初始值（约 -46 dBFS，常见室内底噪）。 */
@@ -43,7 +43,10 @@ public class VoiceActivityDetector {
     /** 绝对能量下限，低于此值一律当静音（防止噪声底被拉到 0 后全员触发）。 */
     private double absoluteFloor = 60.0;
     private volatile double manualFloor = Double.NaN;
-    private double lastRms;
+    private volatile double lastRms;
+    private boolean speechFrame, voiceLike, isolatedClick;
+    private double bass;
+    private double valley = Double.POSITIVE_INFINITY;
 
     // ── 状态 ────────────────────────────────────────────────
 
@@ -63,21 +66,30 @@ public class VoiceActivityDetector {
      * @return 该帧是否属于"正在说话"（含挂起期）
      */
     public boolean process(byte[] pcm) {
+        return process(pcm, false);
+    }
+
+    /** 淡出期间仍在发送，允许相邻的弱音节恢复话段；门完全关闭后必须重新达标。 */
+    boolean process(byte[] pcm, boolean fading) {
         double rms = PcmStats.rms(pcm);
         lastRms = rms;
-        double zcr = PcmStats.zeroCrossingRate(pcm);
-
-        boolean frameIsSpeech = isSpeechFrame(rms, zcr);
+        // 只从未处理的输入提取特征。立体声的左右样本不是相邻的时间点。
+        boolean stereo = pcm.length == com.xiaozhi.voice.audio.AudioFormat.FRAME_BYTES;
+        voiceLike = stereo ? stereoVoice(pcm) : PcmStats.zeroCrossingRate(pcm) <= maxZeroCrossingRate;
+        // 快速跟随谷底，缓慢上升。只在已开麦时利用音节起伏续接轻声，
+        // 不把一个恒定的低电平嗡声当成永远说不完的句子。
+        valley = Math.min(rms, valley * 1.08 + 1);
+        speechFrame = voiceLike && aboveThreshold(rms, stereo && rms > 1.5 * valley, fading);
 
         // 噪声底跟踪：静音帧把底噪往下拉（或往上推），语音帧不动
-        if (!frameIsSpeech) {
+        if (!speechFrame && state == State.SILENCE) {
             noiseFloor = noiseFloor * (1 - noiseFloorAdaptRate)
                     + rms * noiseFloorAdaptRate;
             // 防止底噪被极端安静的环境拉到 0，导致之后全是"语音"
             noiseFloor = Math.max(noiseFloor, 1.0);
         }
 
-        if (frameIsSpeech) {
+        if (speechFrame) {
             consecutiveSpeech++;
             consecutiveSilence = 0;
             if (state == State.SILENCE && consecutiveSpeech >= startFrames) {
@@ -94,12 +106,46 @@ public class VoiceActivityDetector {
         return state == State.SPEAKING;
     }
 
-    private boolean isSpeechFrame(double rms, double zcr) {
-        double minimum = manualFloor;
-        if (Double.isNaN(minimum)) minimum = Math.max(absoluteFloor, noiseFloor * speechThreshold);
-        if (rms < minimum) return false;
-        // 过零率过高说明是宽带噪声（风扇、键盘），不是人声
-        return zcr <= maxZeroCrossingRate;
+    /** 本帧有语音证据，不含挂起期。 */
+    boolean hasSpeechEvidence() {
+        return speechFrame;
+    }
+
+    boolean voiceLike() { return voiceLike; }
+    boolean isolatedClick() { return isolatedClick; }
+
+    // 独立排除低频轰鸣、极短的敲击和白噪声。仅用于检测，不从音频中减去低频。
+    private boolean stereoVoice(byte[] pcm) {
+        double power = 0, highPower = 0, peak = 0;
+        int crossings = 0, prev = 0;
+        int frames = pcm.length / 4;
+        for (int i = 0; i < frames; i++) {
+            int x = PcmStats.sample(pcm, 2 * i) + PcmStats.sample(pcm, 2 * i + 1);
+            if ((x > 0 && prev < 0) || (x < 0 && prev > 0)) crossings++;
+            prev = x;
+            bass += .021 * (x - bass); // 约 162 Hz 的单极低通
+            double high = x - bass;
+            highPower += high * high;
+            double p = (double) x * x;
+            power += p;
+            peak = Math.max(peak, p);
+        }
+        isolatedClick = peak * frames > 64 * power;
+        return power > 0 && highPower >= .16 * power && !isolatedClick
+                && crossings <= maxZeroCrossingRate * (frames - 1);
+    }
+
+    private boolean aboveThreshold(double rms, boolean rising, boolean fading) {
+        double manual = manualFloor;
+        boolean adaptive = Double.isNaN(manual);
+        double open = adaptive ? Math.max(absoluteFloor, noiseFloor * speechThreshold) : manual;
+        if (state == State.SILENCE && !fading) return rms >= open;
+        double sustain = adaptive
+                ? Math.max(absoluteFloor, noiseFloor * Math.max(1.1, speechThreshold * .5))
+                : open * .5;
+        // 普通保持阈值约低 6 dB。出现音节起伏时最多放宽至低 20 dB，
+        // 不降低首次开麦阈值，也不改变静音后的挂起帧数。
+        return rms >= sustain || (rising && rms >= Math.max(24, open * .1));
     }
 
     /** 0 restores adaptive mode; negative dBFS is a fixed threshold on pre-gain PCM. */
@@ -127,6 +173,10 @@ public class VoiceActivityDetector {
         consecutiveSpeech = 0;
         consecutiveSilence = 0;
         noiseFloor = initialNoiseFloor;
+        lastRms = 0;
+        speechFrame = voiceLike = isolatedClick = false;
+        bass = 0;
+        valley = Double.POSITIVE_INFINITY;
     }
 
     // ── 配置 ────────────────────────────────────────────────

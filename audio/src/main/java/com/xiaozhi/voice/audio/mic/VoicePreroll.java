@@ -4,9 +4,9 @@ import com.xiaozhi.voice.audio.AudioFormat;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
-/** Main recorder worker only: at most 60 ms of unsent PCM, in chronological order. */
+/** Main recorder worker only: at most 100 ms of unsent PCM, in chronological order. */
 final class VoicePreroll {
-    private final byte[][] frames = new byte[3][AudioFormat.FRAME_BYTES];
+    private final byte[][] frames = new byte[5][AudioFormat.FRAME_BYTES];
     private int next, size;
     void add(byte[] pcm) {
         System.arraycopy(pcm, 0, frames[next], 0, AudioFormat.FRAME_BYTES);

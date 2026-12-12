@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class VoiceClientTest {
 
-    private static final byte[] KEY = new byte[16];
+    static final byte[] KEY = new byte[16];
 
     static {
         for (int i = 0; i < 16; i++) {
@@ -256,7 +256,7 @@ class VoiceClientTest {
     // ── 模拟服务端 ──────────────────────────────────────────
 
     /** 极简 UDP 服务端，只做测试需要的动作。 */
-    private static final class MockServer {
+    static final class MockServer {
         private DatagramSocket socket;
         private Thread thread;
         private volatile boolean running = true;

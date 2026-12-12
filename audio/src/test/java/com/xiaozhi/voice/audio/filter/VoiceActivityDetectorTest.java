@@ -81,6 +81,21 @@ class VoiceActivityDetectorTest {
     }
 
     @Test
+    void quietVoicedTailCannotOpenButCanSustainSpeech() {
+        for (int threshold : new int[]{0, -40}) {
+            var vad = new VoiceActivityDetector().startFrames(1);
+            vad.setManualThresholdDb(threshold);
+            byte[] quiet = PcmStatsTest.sine(480, 48000, 200, 320);
+            assertFalse(vad.process(quiet));
+            assertTrue(vad.process(speechFrame()));
+            for (int i = 0; i < 50; i++) assertTrue(vad.process(quiet));
+            for (int i = 0; i < 15; i++) assertTrue(vad.process(new byte[960]));
+            assertFalse(vad.process(new byte[960]));
+            assertFalse(vad.process(quiet));
+        }
+    }
+
+    @Test
     void longPauseEndsSpeech() {
         VoiceActivityDetector vad = new VoiceActivityDetector()
                 .startFrames(1).endFrames(5);

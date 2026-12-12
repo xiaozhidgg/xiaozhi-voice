@@ -467,6 +467,76 @@ class ClientManagerTest {
     }
 
     @Test
+    void inputEdgesDoNotNeedTicksOrAdvanceTimersAndRespectScreenAndDisconnect() {
+        try (var wire = new Wire(env)) {
+            wire.onVoiceInput();
+            assertTrue(env.sent.isEmpty()); // 未连接，不触发握手
+            assertTrue(wire.selectInputDevice(""));
+            wire.connect();
+            FakeCapture mic = wire.latest();
+            int beats = wire.link.beats;
+            wire.now.addAndGet(2_000);
+            env.pushToTalk = env.whisperKey = true;
+            for (int i = 0; i < 100; i++) wire.onVoiceInput();
+            assertTrue(wire.isTalking() && wire.isWhispering() && mic.isRecording());
+            assertEquals(beats, wire.link.beats);
+            env.screenBlocksKeys = true;
+            wire.onVoiceInput();
+            assertFalse(wire.isTalking() || wire.isWhispering() || mic.isRecording());
+            env.screenBlocksKeys = false;
+            wire.onVoiceInput();
+            env.pushToTalk = env.whisperKey = false;
+            wire.onVoiceInput();
+            assertFalse(mic.isRecording());
+            assertEquals(List.of(false, true, false, true, false), env.sent.stream()
+                    .map(p -> ((PlayerStatePacket) p).state().whispering()).toList());
+            env.pushToTalk = env.whisperKey = true;
+            wire.tick(); // 没有按键事件时仍能恢复
+            assertTrue(mic.isRecording());
+            PlayerView player = env.localPlayer;
+            env.localPlayer = null;
+            wire.onVoiceInput();
+            assertFalse(wire.isTalking() || wire.isWhispering() || mic.isRecording());
+            wire.tick();
+            env.localPlayer = player;
+            int sent = env.sent.size();
+            wire.onVoiceInput();
+            assertFalse(mic.isRecording());
+            assertEquals(sent, env.sent.size());
+            wire.connect();
+            assertTrue(mic.isRecording() && wire.isWhispering());
+            assertEquals(sent + 1, env.sent.size());
+        }
+    }
+
+    @Test
+    void inputKeepsVoiceActivationAndTestCaptureSeparate() {
+        try (var wire = new Wire(env)) {
+            wire.setNoiseSuppression(true, 100);
+            assertEquals("Idle", wire.noiseBackend());
+            assertTrue(wire.selectInputDevice(""));
+            wire.connect();
+            FakeCapture mic = wire.latest();
+            wire.clientSettings().setActivation(ClientVoiceSettings.Activation.VOICE_ACTIVITY);
+            wire.onVoiceInput();
+            assertTrue(mic.isRecording());
+            wire.setNoiseSuppression(false, 100);
+            assertEquals("Off", wire.noiseBackend());
+            assertTrue(wire.setMicrophoneTest(true));
+            env.pushToTalk = env.whisperKey = true;
+            wire.onVoiceInput();
+            assertTrue(wire.latest().isRecording());
+            assertFalse(mic.isRecording() || wire.isWhispering());
+            wire.setMicrophoneTest(false);
+            wire.onVoiceInput();
+            assertTrue(mic.isRecording() && wire.isWhispering());
+            wire.toggleMicrophoneMuted();
+            wire.onVoiceInput();
+            assertFalse(mic.isRecording() || wire.isWhispering());
+        }
+    }
+
+    @Test
     void heldPushToTalkResumesAfterZeroVolumeButDoesNotRestartMutedTools() {
         env.pushToTalk = true;
         try (var wire = new Wire(env)) {
@@ -701,7 +771,7 @@ class ClientManagerTest {
     }
 
     /** 测试环境。 */
-    private static final class FakeEnv implements ClientEnvironment {
+    static class FakeEnv implements ClientEnvironment {
         final UUID localId = UUID.randomUUID();
         PlayerView localPlayer;
         final List<String> messages = new ArrayList<>();
@@ -710,6 +780,7 @@ class ClientManagerTest {
         final Map<UUID, PlayerView> others = new ConcurrentHashMap<>();
         boolean pushToTalk;
         boolean whisperKey;
+        boolean screenBlocksKeys;
 
         FakeEnv() {
             localPlayer = new PlayerView() {
@@ -752,11 +823,11 @@ class ClientManagerTest {
         }
 
         public boolean isPushToTalkDown() {
-            return pushToTalk;
+            return !screenBlocksKeys && pushToTalk;
         }
 
         public boolean isWhisperDown() {
-            return whisperKey;
+            return !screenBlocksKeys && whisperKey;
         }
 
         public java.nio.file.Path configDir() {

@@ -15,17 +15,17 @@ public final class CaptionSettings {
     private Display display = Display.DEFAULT;
     public Display display() { return display; }
     public void setDisplay(Display value) { display = java.util.Objects.requireNonNull(value); }
-    public record History(boolean enabled, int limit, int seconds) {
-        public static final int MIN_LIMIT=1, MAX_LIMIT=30, MIN_SECONDS=5, MAX_SECONDS=120;
-        public static final History DEFAULT = new History(false, 10, 15);
-        public History {
+    public record Retention(int limit, int seconds) {
+        public static final int MIN_LIMIT=1, MAX_LIMIT=30, MIN_SECONDS=1, MAX_SECONDS=120;
+        public static final Retention DEFAULT = new Retention(3, 5);
+        public Retention {
             limit = Math.max(MIN_LIMIT, Math.min(MAX_LIMIT, limit));
             seconds = Math.max(MIN_SECONDS, Math.min(MAX_SECONDS, seconds));
         }
     }
-    private History history = History.DEFAULT;
-    public History history() { return history; }
-    public void setHistory(History value) { history=java.util.Objects.requireNonNull(value); }
+    private Retention retention = Retention.DEFAULT;
+    public Retention retention() { return retention; }
+    public void setRetention(Retention value) { retention=java.util.Objects.requireNonNull(value); }
     private String appId = "", apiKey = "";
     private final int[] colors = { WHITE, WHITE, GREEN };
     public boolean enabled() { return enabled; }
@@ -51,9 +51,10 @@ public final class CaptionSettings {
     public void read(Properties p) {
         display = new Display(Boolean.parseBoolean(p.getProperty("captions.display.screen", "true")),
                 Boolean.parseBoolean(p.getProperty("captions.display.bubbles", "false")));
-        history = new History(Boolean.parseBoolean(p.getProperty("captions.history.enabled","false")),
-                readNumber(p,"captions.history.limit",History.DEFAULT.limit()),
-                readNumber(p,"captions.history.seconds",History.DEFAULT.seconds()));
+        // Reuse saved slider values, not the old opt-in flag for the separate history list.
+        retention = new Retention(
+                readNumber(p,"captions.screen.limit",readNumber(p,"captions.history.limit",Retention.DEFAULT.limit())),
+                readNumber(p,"captions.screen.seconds",readNumber(p,"captions.history.seconds",Retention.DEFAULT.seconds())));
         apply(Boolean.parseBoolean(p.getProperty("captions.enabled", "false")),p.getProperty("captions.xfyun.appId", ""),
                 p.getProperty("captions.xfyun.apiKey", ""), readColor(p, Channel.NEARBY), readColor(p, Channel.GROUP), readColor(p, Channel.WHISPER));
     }
@@ -70,9 +71,11 @@ public final class CaptionSettings {
         p.setProperty("captions.enabled", Boolean.toString(enabled));
         p.setProperty("captions.display.screen", Boolean.toString(display.screen()));
         p.setProperty("captions.display.bubbles", Boolean.toString(display.bubbles()));
-        p.setProperty("captions.history.enabled", Boolean.toString(history.enabled()));
-        p.setProperty("captions.history.limit", Integer.toString(history.limit()));
-        p.setProperty("captions.history.seconds", Integer.toString(history.seconds()));
+        p.remove("captions.history.enabled");
+        p.remove("captions.history.limit");
+        p.remove("captions.history.seconds");
+        p.setProperty("captions.screen.limit", Integer.toString(retention.limit()));
+        p.setProperty("captions.screen.seconds", Integer.toString(retention.seconds()));
         if (appId.isEmpty()) p.remove("captions.xfyun.appId"); else p.setProperty("captions.xfyun.appId",appId);
         if (apiKey.isEmpty()) p.remove("captions.xfyun.apiKey"); else p.setProperty("captions.xfyun.apiKey",apiKey);
         for (Channel c : Channel.values()) p.setProperty(key(c),hex(color(c)));

@@ -26,7 +26,8 @@ public class SpatialSource implements SafeCloseable {
     private static final int BUFFER_COUNT = 6;
     private static final int START_FRAMES = 2;
     private static final long START_WAIT_NANOS = 40_000_000L;
-    private long pendingSinceNanos;
+    private long pendingSinceNanos, lastQueuedNanos;
+    private static final long NEW_UTTERANCE_NANOS = 200_000_000L;
     private boolean group;
 
     private final int sourceId;
@@ -144,7 +145,9 @@ public class SpatialSource implements SafeCloseable {
             return false;
         }
 
-        servicePlayback(System.nanoTime());
+        long now = System.nanoTime();
+        servicePlayback(now);
+        lastQueuedNanos = now;
         everQueued = true;
         lastPacketTime = System.currentTimeMillis();
         return true;
@@ -169,7 +172,7 @@ public class SpatialSource implements SafeCloseable {
         }
     }
 
-    /** Start/restart with two frames when available; a lone frame also plays on the next tick. */
+    /** 首句和停顿后立即起播；连续语音中欠载则恢复两帧抗抖缓冲。 */
     void servicePlayback(long now) {
         if (closed) return;
         if (AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING) {
@@ -180,7 +183,8 @@ public class SpatialSource implements SafeCloseable {
         int queued = AL10.alGetSourcei(sourceId, AL10.AL_BUFFERS_QUEUED);
         if (queued == 0) { pendingSinceNanos = 0; return; }
         if (pendingSinceNanos == 0) pendingSinceNanos = now;
-        if (queued >= START_FRAMES || now - pendingSinceNanos >= START_WAIT_NANOS) {
+        if (lastQueuedNanos == 0 || now - lastQueuedNanos >= NEW_UTTERANCE_NANOS
+                || queued >= START_FRAMES || now - pendingSinceNanos >= START_WAIT_NANOS) {
             AL10.alSourcePlay(sourceId);
             pendingSinceNanos = 0;
         }
@@ -204,7 +208,7 @@ public class SpatialSource implements SafeCloseable {
 
     /** 清空队列（玩家停止说话或离开时）。 */
     public void flush() {
-        pendingSinceNanos = 0;
+        pendingSinceNanos = lastQueuedNanos = 0;
         if (closed) {
             return;
         }

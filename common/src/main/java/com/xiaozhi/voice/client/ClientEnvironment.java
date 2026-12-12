@@ -31,6 +31,12 @@ public interface ClientEnvironment {
      */
     java.net.InetSocketAddress mcServerAddress();
 
+    /**
+     * UDP 接收线程调用：异步投递到客户端主线程，切勿在接收线程直接执行。
+     * 未实现调度的环境仍由 {@link ClientManager#tick()} 消费音频。
+     */
+    default void scheduleVoiceTask(Runnable task) {}
+
     /** 按键说话是否按下。 */
     boolean isPushToTalkDown();
 

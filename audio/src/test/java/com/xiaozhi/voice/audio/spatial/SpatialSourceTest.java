@@ -45,6 +45,8 @@ class SpatialSourceTest {
                 assertEquals(1, engine.activeSourceCount());
                 var source = (SpatialSource) ((Map<?, ?>) field(engine, "sources")).get(speaker);
                 int id = (int) field(source, "sourceId");
+                assertNotEquals(AL10.AL_INITIAL, AL10.alGetSourcei(id, AL10.AL_SOURCE_STATE),
+                        "First frame must start playback without waiting for the second");
                 assertEquals(1, AL10.alGetSourcei(id, AL10.AL_BUFFERS_QUEUED));
                 assertEquals(group ? AL10.AL_TRUE : AL10.AL_FALSE, AL10.alGetSourcei(id, AL10.AL_SOURCE_RELATIVE));
                 int channels = 0;

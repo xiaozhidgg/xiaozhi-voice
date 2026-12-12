@@ -32,6 +32,7 @@ class MicRecorderTest {
         volatile boolean started;
         Runnable onOpen = () -> {};
         Runnable onRead = () -> {};
+        java.util.function.Consumer<byte[]> fill;
         Runnable onStop = () -> {};
 
         Line(int sample) { this.sample = sample; }
@@ -50,7 +51,8 @@ class MicRecorderTest {
                             reads.incrementAndGet();
                             frames.decrementAndGet();
                             onRead.run();
-                            Arrays.fill((byte[]) args[0], (byte) sample);
+                            if (fill == null) Arrays.fill((byte[]) args[0], (byte) sample);
+                            else fill.accept((byte[]) args[0]);
                             yield args[2];
                         }
                         case "stop" -> { stops.incrementAndGet(); onStop.run(); yield null; }
@@ -77,7 +79,11 @@ class MicRecorderTest {
         final LinkedBlockingQueue<String> settings = new LinkedBlockingQueue<>();
         @Override public void configure(String codec, int mtu) { settings.add(codec + ":" + mtu); }
         @Override public void reset() { resets.incrementAndGet(); }
-        @Override public byte[] encode(byte[] pcm) { return new byte[]{pcm[0]}; }
+        @Override public byte[] encode(byte[] pcm) {
+            // 10 ms overlap-add latency can silence the first sample, not the whole 20 ms packet.
+            for (byte b : pcm) if (b != 0) return new byte[]{b};
+            return new byte[]{0};
+        }
         @Override public byte[] silence() { return new byte[0]; }
         @Override public void close() { closed.countDown(); }
     }
@@ -85,6 +91,32 @@ class MicRecorderTest {
     private static void await(CountDownLatch latch) {
         try { assertTrue(latch.await(3, TimeUnit.SECONDS), "采集操作超时"); }
         catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+
+    @Test void pushToTalkSendsFirstAndQuietFramesWithoutWaitingForVad() throws InterruptedException {
+        var line = new Line(0);
+        line.fill = pcm -> {
+            var samples = java.nio.ByteBuffer.wrap(pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < AudioFormat.FRAME_SIZE; i++) {
+                short x = (short) (160 * Math.cos(i * Math.PI / 120));
+                samples.putShort(x).putShort(x);
+            }
+        };
+        line.frames.set(4);
+        var packets = new LinkedBlockingQueue<Integer>();
+        try (var mic = mic(line); var recorder = new MicRecorder(mic, p -> packets.add((int) p[0]), new Encoder())) {
+            recorder.setVadThresholdDb(-20); // 整段低于开门阈值
+            recorder.start();
+            for (int i = 0; i < 4; i++) {
+                var sample = packets.poll(3, TimeUnit.SECONDS);
+                assertNotNull(sample, "missing PTT frame " + i);
+                assertNotEquals(0, sample, "PTT frame was zeroed by gate");
+            }
+            assertFalse(recorder.isSpeechDetected());
+            recorder.stop();
+            await(line.closed);
+            assertTrue(packets.isEmpty());
+        }
     }
 
     @Test void partialFramesNeverBlockReadAndVolumeZeroStopsCapture() {

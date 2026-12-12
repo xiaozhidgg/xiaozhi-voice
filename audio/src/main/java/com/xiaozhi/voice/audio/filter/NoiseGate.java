@@ -62,7 +62,7 @@ public class NoiseGate {
     }
 
     public void reset() {
-        currentGain = CLOSED;
+        currentGain = enabled ? CLOSED : OPEN;
     }
 
     public NoiseGate enabled(boolean v) {

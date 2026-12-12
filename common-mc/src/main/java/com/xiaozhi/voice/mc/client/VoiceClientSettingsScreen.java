@@ -97,12 +97,16 @@ public final class VoiceClientSettingsScreen extends Screen {
             rebuild();
         });
         int noiseRow = content + ("VOICE_ACTIVITY".equals(voice.effectiveActivation()) ? 85 : 58);
-        button(text(settings.noiseSuppression() ? "noise_on" : "noise_off"),left,noiseRow,panelWidth,() -> {
-            voice.setNoiseSuppression(!settings.noiseSuppression(),settings.noiseStrength());
+        int half = (panelWidth-4)/2;
+        button(text(settings.noiseSuppression() ? "noise_on" : "noise_off"), left, noiseRow, half, () -> {
+            voice.setNoiseSuppression(!settings.noiseSuppression(), settings.noiseStrength());
             changed(); rebuild();
         });
+        button(text(settings.aiNoiseSuppression() ? "ai_noise_on" : "ai_noise_off"), left+half+4, noiseRow, half, () -> {
+            voice.setAiNoiseSuppression(!settings.aiNoiseSuppression());
+            changed(); rebuild();
+        }).active = settings.noiseSuppression();
         if (settings.noiseSuppression()) addRenderableWidget(new NoiseStrengthSlider(noiseRow+23));
-        int half = (panelWidth-4)/2;
         int row = noiseRow + (settings.noiseSuppression() ? 46 : 23);
         button(text("devices"),left,row,half,() -> openSubpage(Subpage.DEVICES));
         button(VoiceCaptionScreen.text("title"),left+half+4,row,half,() -> minecraft.setScreen(new VoiceCaptionScreen(this,voice)));
@@ -220,11 +224,15 @@ public final class VoiceClientSettingsScreen extends Screen {
         else notice = Component.empty();
     }
 
+    private Component noiseBackend() {
+        return text("noise_backend." + voice.noiseBackend());
+    }
+
     private void drawTest(GuiGraphics gui) {
         int y = content + 53;
         var data = voice.diagnostics();
         meter(gui, y, "mic_meter", data.mic());
-        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_mode", text("monitor." + voice.monitor().name())), left, y + 23, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_mode", text("monitor." + voice.monitor().name()), noiseBackend()), left, y + 23, 0xFFD1D9EB);
         Object rtt = voice.echoRttMs() < 0 ? "—" : voice.echoRttMs() + " ms";
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("monitor_rtt", rtt), left, y + 37, 0xFFD1D9EB);
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("calibration." + voice.calibrationStage(), voice.calibrationSuggestion()), left, y + 51, 0xFFE1E8F6);
@@ -303,7 +311,7 @@ public final class VoiceClientSettingsScreen extends Screen {
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("frames", data.txAttempts(), udp.received(), udp.queued()), left, y + 53, 0xFFD1D9EB);
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("drops", udp.queueDrops(), data.playbackDrops(), data.unknownSpeakerFrames()), left, y + 66, 0xFFD1D9EB);
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("network_stats", udp.estimatedSequenceGaps(), udp.maxRttStepMs(), udp.staleDrops()), left, y + 79, 0xFFD1D9EB);
-        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("raw_mic", data.rawMicrophoneDbfs()), left, y + 92, 0xFFD1D9EB);
+        VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("raw_mic", data.rawMicrophoneDbfs(), noiseBackend()), left, y + 92, 0xFFD1D9EB);
         VoiceSkin.panelText(gui,voice.clientSettings().panelOpacity(),font, text("health." + voice.diagnosticReason()), left, y + 105, 0xFFFFCB83);
     }
 

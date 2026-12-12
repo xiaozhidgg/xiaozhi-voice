@@ -1,6 +1,7 @@
 package com.xiaozhi.voice.mc.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.xiaozhi.voice.client.ClientManager;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.EditBox;
@@ -11,12 +12,29 @@ import org.lwjgl.glfw.GLFW;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 
 /** Minecraft releases gameplay mappings when a screen opens; hold-to-talk needs physical state in containers. */
 public final class VoiceHoldKeys {
     private static final Map<Integer, Integer> SCANCODES = new HashMap<>();
 
     private VoiceHoldKeys() { }
+
+    /** Hook the vanilla mapping, not GLFW itself: rebinding and other mods keep their callbacks. */
+    public static KeyMapping create(String name, int key, Supplier<ClientManager> current) {
+        return new KeyMapping(name, InputConstants.Type.KEYSYM, key, "category.xiaozhi_voice") {
+            @Override public void setDown(boolean down) {
+                boolean changed = isDown() != down;
+                super.setDown(down);
+                if (changed && Minecraft.getInstance().isSameThread()) refresh(current.get());
+            }
+        };
+    }
+
+    /** Containers release vanilla bindings, so also sample physical state on the render thread. */
+    public static void refresh(ClientManager manager) {
+        if (manager != null && Minecraft.getInstance().player != null) manager.onVoiceInput();
+    }
 
     public static boolean isDown(KeyMapping mapping) {
         var client = Minecraft.getInstance();

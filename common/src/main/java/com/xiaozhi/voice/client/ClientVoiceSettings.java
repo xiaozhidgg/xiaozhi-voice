@@ -39,6 +39,7 @@ public final class ClientVoiceSettings {
     private int thresholdDb;
     private int panelOpacity = 100;
     private boolean noiseSuppression = true;
+    private boolean aiNoiseSuppression;
     private int noiseStrength = 100;
 
     static Properties read(Path path) throws IOException {
@@ -74,6 +75,7 @@ public final class ClientVoiceSettings {
         master = parseVolume(p.getProperty(MASTER));
         input = parseVolume(p.getProperty(INPUT));
         noiseSuppression = Boolean.parseBoolean(p.getProperty("voice.noiseSuppression","true"));
+        aiNoiseSuppression = Boolean.parseBoolean(p.getProperty("voice.aiNoiseSuppression", "false").trim());
         try { noiseStrength=clampOpacity(Integer.parseInt(p.getProperty("voice.noiseStrength","100").trim())); }
         catch (NumberFormatException e) { noiseStrength=100; }
         try { panelOpacity = clampOpacity(Integer.parseInt(p.getProperty(PANEL_OPACITY, "100").trim())); }
@@ -108,6 +110,7 @@ public final class ClientVoiceSettings {
             p.setProperty(MASTER, Integer.toString(master));
             p.setProperty(INPUT, Integer.toString(input));
             p.setProperty("voice.noiseSuppression", Boolean.toString(noiseSuppression));
+            p.setProperty("voice.aiNoiseSuppression", Boolean.toString(aiNoiseSuppression));
             p.setProperty("voice.noiseStrength", Integer.toString(noiseStrength));
             p.setProperty(THRESHOLD, Integer.toString(thresholdDb));
             p.setProperty(PANEL_OPACITY, Integer.toString(panelOpacity));
@@ -144,6 +147,13 @@ public final class ClientVoiceSettings {
     public int masterVolume() { return master; }
     public int microphoneVolume() { return input; }
     public boolean noiseSuppression() { return noiseSuppression; }
+    public boolean aiNoiseSuppression() { return aiNoiseSuppression; }
+    public void setAiNoiseSuppression(boolean enabled) {
+        if (aiNoiseSuppression != enabled) {
+            aiNoiseSuppression = enabled;
+            dirty = true;
+        }
+    }
     public int noiseStrength() { return noiseStrength; }
     public int effectiveNoiseStrength() { return noiseSuppression ? noiseStrength : 0; }
     public void setNoiseSuppression(boolean enabled,int strength) {

@@ -104,6 +104,7 @@ class CaptionTest {
         try(var live=new LiveCaptions("app","key",open,()->new OpusDecoder(){
             public byte[] decode(byte[] enc){return new byte[3840];}public void close(){}
         })){
+            live.configureScreen(true, new CaptionSettings.Retention(5,15));
             UUID a=UUID.randomUUID(),b=UUID.randomUUID(),muted=UUID.randomUUID();live.mute(muted,true);
             live.audio(muted,CaptionSettings.Channel.NEARBY,new byte[]{1});
             for(int i=0;i<2;i++)live.audio(a,CaptionSettings.Channel.GROUP,new byte[]{2});
@@ -125,7 +126,13 @@ class CaptionTest {
             assertTrue(stats.firstTextMs()>=0);
             assertTrue(stats.handshakeMs()>=0);
             assertFalse(stats.toString().contains("定稿"));
+            assertEquals(List.of("定稿","耳语"),live.screenLines().stream().map(LiveCaptions.Line::text).toList());
+            for (int i=2; i<=6; i++) cb1.accept(new XfyunRtasr.Event(XfyunRtasr.Kind.RESULT,i,true,"句"+i));
+            for(int i=0;i<80 && live.diagnostics().finalResults()<7;i++)Thread.sleep(15);
+            assertEquals(List.of("句2","句3","句4","句5","句6"),live.screenLines().stream().map(LiveCaptions.Line::text).toList());
+            assertEquals(2,live.lines().size(),"Bubbles still use one current line per player");
             live.mute(a,true);assertTrue(live.lines().stream().noneMatch(l->l.speaker().equals(a)));
+            assertTrue(live.screenLines().isEmpty());
             live.pause(true);assertTrue(live.lines().isEmpty());
         }
     }

@@ -15,6 +15,18 @@ package com.xiaozhi.voice.audio.filter;
  */
 public class AutoGainControl {
 
+    /** 麦克风路径：限制底噪放大，失去证据后平滑回到原音量，不逐帧旁路增益。 */
+    void processContinuous(byte[] pcm, boolean voiced) {
+        if (!enabled) return;
+        if (voiced) {
+            adjust(pcm, Math.min(2.0, maxGain));
+        } else {
+            gain += (1.0 - gain) * .08;
+            if (Math.abs(gain - 1) < .001) gain = 1;
+            if (gain != 1) PcmStats.scale(pcm, gain);
+        }
+    }
+
     /** 目标峰值：留 30% 余量给 Opus 编码，避免削波。 */
     private static final double TARGET_PEAK = Short.MAX_VALUE * 0.7;
 
@@ -47,10 +59,16 @@ public class AutoGainControl {
         if (!enabled) {
             return;
         }
-        int peak = PcmStats.peak(pcm);
+        if (!isSpeech) {
+            if (gain != 1.0) PcmStats.scale(pcm, gain);
+            return;
+        }
+        adjust(pcm, maxGain);
+    }
 
-        // 静音帧不调整增益，但仍应用当前增益（保持连贯）
-        if (!isSpeech || peak < MIN_PEAK_TO_ADJUST) {
+    private void adjust(byte[] pcm, double limit) {
+        int peak = PcmStats.peak(pcm);
+        if (peak < MIN_PEAK_TO_ADJUST) {
             if (gain != 1.0) {
                 PcmStats.scale(pcm, gain);
             }
@@ -61,7 +79,7 @@ public class AutoGainControl {
         smoothedPeak = smoothedPeak == 0 ? peak : smoothedPeak * 0.85 + peak * 0.15;
 
         double desired = TARGET_PEAK / smoothedPeak;
-        desired = Math.max(minGain, Math.min(maxGain, desired));
+        desired = Math.max(minGain, Math.min(limit, desired));
 
         // 降快升慢
         double rate = desired < gain ? attackRate : releaseRate;

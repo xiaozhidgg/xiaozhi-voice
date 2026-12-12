@@ -64,8 +64,8 @@ final class VoiceCaptionScreen extends Screen {
         }
         int third = (w - 8) / 3;
         addRenderableWidget(VoiceSkin.button(left,footer,third,text("save"),this::save));
-        addRenderableWidget(VoiceSkin.button(left+third+4,footer,third,VoiceCaptionHistoryScreen.text("title"),
-                ()->minecraft.setScreen(new VoiceCaptionHistoryScreen(this,voice))));
+        addRenderableWidget(VoiceSkin.button(left+third+4,footer,third,VoiceCaptionRetentionScreen.text("title"),
+                ()->minecraft.setScreen(new VoiceCaptionRetentionScreen(this,voice))));
         addRenderableWidget(VoiceSkin.button(left+2*(third+4),footer,third,text("back"),this::onClose));
     }
     private void updateDisplayButtons(){
@@ -115,7 +115,7 @@ final class VoiceCaptionScreen extends Screen {
         boolean restart=enabled!=settings.enabled()||!id.equals(settings.appId())||!key.equals(settings.apiKey());
         settings.apply(enabled,id,key,rgb[0],rgb[1],rgb[2]);
         settings.setDisplay(new CaptionSettings.Display(screenCaptions,playerBubbles));
-        voice.clientSettings().markCaptionsDirty();
+        voice.configureScreenCaptions(settings.retention());
         if(restart)voice.refreshCaptions();
         message=text(voice.saveClientSettings()?"saved":"save_failed");
     }
