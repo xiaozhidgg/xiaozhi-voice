@@ -4,7 +4,10 @@ import com.xiaozhi.voice.audio.AudioFormat;
 import com.xiaozhi.voice.audio.api.SafeCloseable;
 import com.xiaozhi.voice.audio.util.AudioUtil;
 import org.lwjgl.openal.AL10;
+import org.lwjgl.system.MemoryUtil;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
@@ -24,6 +27,7 @@ public class SpatialSource implements SafeCloseable {
     private static final int START_FRAMES = 2;
     private static final long START_WAIT_NANOS = 40_000_000L;
     private long pendingSinceNanos;
+    private boolean group;
 
     private final int sourceId;
     private final int[] buffers = new int[BUFFER_COUNT];
@@ -50,7 +54,6 @@ public class SpatialSource implements SafeCloseable {
 
         applyPosition();
         AL10.alSourcef(sourceId, AL10.AL_GAIN, gain);
-        // 用 OpenAL 内置线性衰减：distance=0 时 1.0，distance>=maxDistance 时 0
         AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, 0F);
         // rolloff = 0：关掉 OpenAL 内置的距离衰减。
         // 衰减完全由 Attenuation 模型算好、通过 AL_GAIN 设置，
@@ -60,6 +63,15 @@ public class SpatialSource implements SafeCloseable {
         AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, maxDistance);
         AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE);
         AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);
+    }
+
+    /** 同一 OpenAL 队列只允许一种声道布局。切频道时先丢弃旧队列再改变定位方式。 */
+    void setGroup(boolean group) {
+        if (closed || this.group == group) return;
+        flush();
+        this.group = group;
+        AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, group ? AL10.AL_TRUE : AL10.AL_FALSE);
+        applyPosition();
     }
 
     /** 更新声源位置。 */
@@ -73,7 +85,8 @@ public class SpatialSource implements SafeCloseable {
     }
 
     private void applyPosition() {
-        AL10.alSource3f(sourceId, AL10.AL_POSITION, (float) x, (float) y, (float) z);
+        if (group) AL10.alSource3f(sourceId, AL10.AL_POSITION, 0F, 0F, 0F);
+        else AL10.alSource3f(sourceId, AL10.AL_POSITION, (float) x, (float) y, (float) z);
     }
 
     /** 设置服务端下发的可听距离，作为 OpenAL 的最大距离。 */
@@ -99,7 +112,7 @@ public class SpatialSource implements SafeCloseable {
      * 语音场景下丢帧比累积延迟好。
      */
     public boolean queuePcm(byte[] pcm) {
-        if (closed || pcm == null || pcm.length < 2 || (pcm.length & 1) != 0) {
+        if (closed || pcm == null || pcm.length < 4 || (pcm.length & 3) != 0) {
             return false;
         }
         recycleProcessedBuffers();
@@ -111,34 +124,49 @@ public class SpatialSource implements SafeCloseable {
             return false;
         }
 
-        // alBufferData 只接受 ByteBuffer / ShortBuffer / 数组类型中的
-        // short[] / int[] / float[]，不收 byte[]，所以这里包成直接缓冲区。
-        // 用 memAlloc + memFree 而非 ByteBuffer.allocate，避免额外一次堆拷贝。
-        java.nio.ByteBuffer buf = org.lwjgl.system.MemoryUtil.memAlloc(pcm.length);
+        // OpenAL 默认只对单声道做 3D 定位；群组保留立体声，与听者同位。
+        ByteBuffer buf = MemoryUtil.memAlloc(group ? pcm.length : pcm.length / 2);
         try {
-            float currentGain = gain;
-            if (currentGain <= 1F) {
-                buf.put(pcm);
-            } else {
-                buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                for (int i = 0; i + 1 < pcm.length; i += 2) {
-                    short sample = (short) ((pcm[i] & 255) | (pcm[i + 1] << 8));
-                    buf.putShort(AudioUtil.scaleSample(sample, currentGain));
-                }
-            }
+            writePcm(buf, pcm, group, gain);
             buf.flip();
-            AL10.alBufferData(bufferId, AL10.AL_FORMAT_STEREO16, buf, AudioFormat.SAMPLE_RATE);
+            int format = group ? AL10.AL_FORMAT_STEREO16 : AL10.AL_FORMAT_MONO16;
+            AL10.alBufferData(bufferId, format, buf, AudioFormat.SAMPLE_RATE);
+            if (AL10.alGetError() != AL10.AL_NO_ERROR) {
+                freeBuffers.push(bufferId);
+                return false;
+            }
         } finally {
-            org.lwjgl.system.MemoryUtil.memFree(buf);
+            MemoryUtil.memFree(buf);
         }
         AL10.alSourceQueueBuffers(sourceId, bufferId);
-        // buffer 一旦入队就不能再复用，必须等 OpenAL 标记 processed 后由
-        // recycleProcessedBuffers() 归还到 freeBuffers，所以这里不做 push。
+        if (AL10.alGetError() != AL10.AL_NO_ERROR) {
+            freeBuffers.push(bufferId);
+            return false;
+        }
 
         servicePlayback(System.nanoTime());
         everQueued = true;
         lastPacketTime = System.currentTimeMillis();
         return true;
+    }
+
+    static void writePcm(ByteBuffer out, byte[] pcm, boolean group, float gain) {
+        out.order(ByteOrder.nativeOrder());
+        float boost = Math.max(1F, gain); // 小于 1 的部分已由 AL_GAIN 处理
+        if (group && boost == 1F && ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) {
+            out.put(pcm);
+            return;
+        }
+        for (int i = 0; i < pcm.length; i += 4) {
+            short left = (short) ((pcm[i] & 255) | (pcm[i + 1] << 8));
+            short right = (short) ((pcm[i + 2] & 255) | (pcm[i + 3] << 8));
+            if (group) {
+                out.putShort(AudioUtil.scaleSample(left, boost));
+                out.putShort(AudioUtil.scaleSample(right, boost));
+            } else {
+                out.putShort(AudioUtil.scaleSample((short) ((left + right) / 2), boost));
+            }
+        }
     }
 
     /** Start/restart with two frames when available; a lone frame also plays on the next tick. */
@@ -181,13 +209,12 @@ public class SpatialSource implements SafeCloseable {
             return;
         }
         AL10.alSourceStop(sourceId);
-        int queued = AL10.alGetSourcei(sourceId, AL10.AL_BUFFERS_QUEUED);
-        while (queued-- > 0) {
-            int bufferId = AL10.alSourceUnqueueBuffers(sourceId);
-            if (bufferId != 0) {
-                freeBuffers.push(bufferId);
-            }
-        }
+        // 首帧预缓冲时 source 仍为 AL_INITIAL，stop 后也没有 processed 缓冲可逐个出队。
+        // 在 INITIAL / STOPPED 上设置 AL_BUFFER=0 可一次解绑整个流式队列。
+        AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
+        checkError("clear streaming queue");
+        freeBuffers.clear();
+        for (int buffer : buffers) freeBuffers.push(buffer);
     }
 
     /** 是否正在播放。 */
@@ -222,13 +249,9 @@ public class SpatialSource implements SafeCloseable {
         }
         closed = true;
         try {
-            AL10.alSourceStop(sourceId);
-            int queued = AL10.alGetSourcei(sourceId, AL10.AL_BUFFERS_QUEUED);
-            while (queued-- > 0) {
-                AL10.alSourceUnqueueBuffers(sourceId);
-            }
-            AL10.alDeleteBuffers(buffers);
+            // 删除声源也会解除预缓冲中尚未播放的 buffer 引用。
             AL10.alDeleteSources(sourceId);
+            AL10.alDeleteBuffers(buffers);
         } catch (Exception ignored) {
             // 上下文可能已销毁，忽略
         }

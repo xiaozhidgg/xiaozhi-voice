@@ -15,6 +15,12 @@ public interface OpusEncoder extends SafeCloseable {
      */
     byte[] encode(byte[] pcm);
 
+    /** 在编码线程上应用服务端的模式与单帧 Opus 负载上限；兼容固定配置的实现。 */
+    default void configure(String codec, int mtuSize) { }
+
+    /** 开始新会话时清除编码延时和预测历史，保留配置。 */
+    default void reset() { }
+
     /**
      * 生成静音帧，用于结束一段语音。
      *

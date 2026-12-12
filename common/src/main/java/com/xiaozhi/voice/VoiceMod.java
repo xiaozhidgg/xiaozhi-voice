@@ -11,7 +11,7 @@ public final class VoiceMod {
     public static final int PERMISSION_LEVEL = 2;
 
     /** 协议版本，握手时校验。 */
-    public static final int PROTOCOL_VERSION = 1;
+    public static final int PROTOCOL_VERSION = com.xiaozhi.voice.protocol.Protocol.VERSION;
 
     private VoiceMod() {
     }

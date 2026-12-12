@@ -29,21 +29,30 @@ public class LwjglOpusEncoder implements OpusEncoder {
     private final ShortBuffer pcmShorts;
     private final ByteBuffer outBuffer;
     private volatile boolean closed;
+    private int packetLimit = MAX_PACKET_BYTES;
+    private int application = Opus.OPUS_APPLICATION_AUDIO;
+    private int signal;
 
     public LwjglOpusEncoder(int bitrate, int complexity, int signal) {
         this.handle = Opus.opus_encoder_create(
                 AudioFormat.SAMPLE_RATE,
                 AudioFormat.CHANNELS,
-                Opus.OPUS_APPLICATION_AUDIO,
+                application,
                 (java.nio.IntBuffer) null);
 
         if (handle == 0L) {
             throw new IllegalStateException("opus_encoder_create 失败");
         }
 
-        Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_BITRATE(bitrate));
-        Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_COMPLEXITY(complexity));
-        Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_SIGNAL(signal));
+        try {
+            checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_BITRATE(bitrate)));
+            checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_COMPLEXITY(complexity)));
+            checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_SIGNAL(signal)));
+            this.signal = signal;
+        } catch (RuntimeException failure) {
+            Opus.opus_encoder_destroy(handle);
+            throw failure;
+        }
 
         // PCM 输入缓冲：一帧的字节数
         this.pcmBuffer = MemoryUtil.memCalloc(AudioFormat.FRAME_BYTES);
@@ -57,6 +66,32 @@ public class LwjglOpusEncoder implements OpusEncoder {
     /** 语音优化的默认配置。 */
     public LwjglOpusEncoder() {
         this(48_000, 10, Opus.OPUS_SIGNAL_VOICE);
+    }
+
+    private static void checkCtl(int result) {
+        if (result != Opus.OPUS_OK) throw new IllegalStateException("opus_encoder_ctl: " + result);
+    }
+
+    @Override
+    public void reset() {
+        if (!closed) checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_RESET_STATE));
+    }
+
+    @Override
+    public void configure(String codec, int mtuSize) {
+        if (closed) return;
+        boolean audio = "AUDIO".equalsIgnoreCase(codec);
+        int nextApplication = audio ? Opus.OPUS_APPLICATION_AUDIO : Opus.OPUS_APPLICATION_VOIP;
+        int nextSignal = audio ? Opus.OPUS_AUTO : Opus.OPUS_SIGNAL_VOICE;
+        if (nextApplication != application || nextSignal != signal) {
+            // 部分 libopus 版本仅允许在首帧之前切换 application。单改 MTU 不重置历史。
+            reset();
+            checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_APPLICATION(nextApplication)));
+            checkCtl(Opus.opus_encoder_ctl(handle, Opus.OPUS_SET_SIGNAL(nextSignal)));
+            application = nextApplication;
+            signal = nextSignal;
+        }
+        packetLimit = Math.max(256, Math.min(MAX_PACKET_BYTES, mtuSize));
     }
 
     @Override
@@ -75,7 +110,8 @@ public class LwjglOpusEncoder implements OpusEncoder {
                 }
             }
             pcmShorts.clear();
-            outBuffer.clear();
+            // LWJGL 把 remaining() 传给 max_data_bytes，不能截断已编码的 Opus 包。
+            outBuffer.clear().limit(packetLimit);
 
             int encoded = Opus.opus_encode(handle, pcmShorts, AudioFormat.FRAME_SIZE, outBuffer);
             if (encoded <= 0) {

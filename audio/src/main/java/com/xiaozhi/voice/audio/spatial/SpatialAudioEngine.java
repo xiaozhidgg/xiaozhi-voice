@@ -124,6 +124,7 @@ public class SpatialAudioEngine implements SafeCloseable {
             source = new SpatialSource();
             sources.put(speakerId, source);
         }
+        source.setGroup(group);
         source.setPosition(position.x(), position.y(), position.z());
         source.setMaxDistance(maxDistance);
         sourceStates.put(speakerId, new SourceState(position, maxDistance, group));

@@ -35,8 +35,8 @@ public final class NeoNetworking {
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
             .named(new ResourceLocation("xiaozhi-voice", "main"))
             .networkProtocolVersion(() -> PROTOCOL)
-            .clientAcceptedVersions(PROTOCOL::equals)
-            .serverAcceptedVersions(PROTOCOL::equals)
+            .clientAcceptedVersions(NetworkRegistry.acceptMissingOr(PROTOCOL))
+            .serverAcceptedVersions(NetworkRegistry.acceptMissingOr(PROTOCOL))
             .simpleChannel();
 
     /** 服务端管理器，由 {@link NeoForgeServer} 注入。 */
@@ -45,12 +45,17 @@ public final class NeoNetworking {
     private NeoNetworking() {
     }
 
+    // SimpleChannel 依据运行时类型选择发送编号，两个方向必须使用不同的类。
+    private static final class Serverbound extends NeoForgePayload {
+        Serverbound(byte[] data) { super(data); }
+    }
+
     /** 注册双向消息。 */
     public static void register() {
         int id = 0;
-        CHANNEL.messageBuilder(NeoForgePayload.class, id++, NetworkDirection.PLAY_TO_SERVER)
+        CHANNEL.messageBuilder(Serverbound.class, id++, NetworkDirection.PLAY_TO_SERVER)
                 .encoder(NeoForgePayload::encode)
-                .decoder(NeoForgePayload::decode)
+                .decoder(buf -> new Serverbound(NeoForgePayload.decode(buf).data()))
                 .consumerMainThread(NeoForgePayload::handleServer)
                 .add();
 
@@ -98,7 +103,8 @@ public final class NeoNetworking {
     // ── 发送 ────────────────────────────────────────────────
 
     public static void sendToPlayer(ServerPlayer player, McPacket packet) {
-        if (!CHANNEL.isRemotePresent(player.connection.connection)) {
+        if (player.connection == null || (!player.connection.connection.isMemoryConnection()
+                && !CHANNEL.isRemotePresent(player.connection.connection))) {
             return;  // 客户端没装 mod
         }
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
@@ -113,6 +119,6 @@ public final class NeoNetworking {
 
     /** 客户端发给服务端。 */
     public static void sendToServer(McPacket packet) {
-        CHANNEL.sendToServer(new NeoForgePayload(McCodec.encode(packet)));
+        CHANNEL.sendToServer(new Serverbound(McCodec.encode(packet)));
     }
 }

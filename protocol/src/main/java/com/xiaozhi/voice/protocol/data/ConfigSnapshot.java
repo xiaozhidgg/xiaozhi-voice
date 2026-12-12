@@ -90,6 +90,10 @@ public record ConfigSnapshot(
 
     /** 实际生效的广播范围：{@code broadcastRange < 0} 时跟随最大距离。 */
     public double effectiveBroadcastRange() {
-        return broadcastRange < 0 ? maxVoiceDistance : broadcastRange;
+        return effectiveBroadcastRange(maxVoiceDistance, broadcastRange);
+    }
+
+    public static double effectiveBroadcastRange(double maxVoiceDistance, double broadcastRange) {
+        return broadcastRange < 0 ? maxVoiceDistance : Math.min(maxVoiceDistance, broadcastRange);
     }
 }

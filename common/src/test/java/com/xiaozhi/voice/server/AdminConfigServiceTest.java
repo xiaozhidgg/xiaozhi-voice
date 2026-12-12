@@ -67,6 +67,22 @@ class AdminConfigServiceTest {
     }
 
     @Test
+    void keepAliveAndGroupsPushOnlyChangedSnapshots() throws IOException {
+        ConfigStore store = new ConfigStore();
+        store.load(tmp.resolve("server.toml"));
+        var sent = new java.util.ArrayList<com.xiaozhi.voice.protocol.data.ConfigSnapshot>();
+        var admin = new AdminConfigService(store, () -> sent.add(store.toSnapshot(Protocol.VERSION)));
+        assertTrue(admin.set(ConfigKey.KEEP_ALIVE, "200"));
+        assertFalse(admin.set(ConfigKey.KEEP_ALIVE, "200"));
+        assertTrue(admin.set(ConfigKey.ENABLE_GROUPS, "false"));
+        assertTrue(admin.reset(ConfigKey.KEEP_ALIVE));
+        assertEquals(3, sent.size());
+        assertEquals(200, sent.get(0).keepAlive());
+        assertFalse(sent.get(1).enableGroups());
+        assertEquals(Protocol.DEFAULT_KEEP_ALIVE, sent.get(2).keepAlive());
+    }
+
+    @Test
     void serverIpPolicyIsOpOnlyAndPushesWithoutChangingUdpPort() throws IOException {
         var store=new ConfigStore();
         var file=tmp.resolve("server.toml");store.load(file);

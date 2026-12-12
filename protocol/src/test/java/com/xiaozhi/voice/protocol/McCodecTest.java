@@ -26,14 +26,18 @@ class McCodecTest {
 
     @Test
     void helloRoundTrip() {
-        HelloPacket p = HelloPacket.create("0.1.0");
+        assertEquals(2, Protocol.VERSION);
+        assertFalse(Protocol.modVersion().isBlank());
+        assertFalse(Protocol.modVersion().equals("dev"));
+        HelloPacket p = HelloPacket.create(Protocol.modVersion());
         byte[] bytes = McCodec.encode(p);
         HelloPacket decoded = (HelloPacket) McCodec.decode(bytes);
 
         assertEquals(Protocol.VERSION, decoded.protocolVersion());
-        assertEquals("0.1.0", decoded.clientVersion());
+        assertEquals(Protocol.modVersion(), decoded.clientVersion());
         assertTrue(decoded.supports(HelloPacket.CAP_GROUPS));
         assertTrue(decoded.supports(HelloPacket.CAP_SPATIAL));
+        assertFalse(decoded.supports(HelloPacket.CAP_RECORDING));
     }
 
     @Test

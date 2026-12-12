@@ -19,7 +19,7 @@ public record HelloPacket(
 
     /** 能力位：支持群组。 */
     public static final int CAP_GROUPS = 1;
-    /** 能力位：支持录音。 */
+    /** 保留 v2 录音能力位；当前客户端没有录音功能，不声明该能力。 */
     public static final int CAP_RECORDING = 1 << 1;
     /** 能力位：支持 3D 空间音频。 */
     public static final int CAP_SPATIAL = 1 << 2;
@@ -30,7 +30,7 @@ public record HelloPacket(
         return new HelloPacket(
                 Protocol.VERSION,
                 clientVersion,
-                CAP_GROUPS | CAP_RECORDING | CAP_SPATIAL | CAP_GROUP_INVITES | CAP_GROUP_RANGE);
+                CAP_GROUPS | CAP_SPATIAL | CAP_GROUP_INVITES | CAP_GROUP_RANGE);
     }
 
     @Override

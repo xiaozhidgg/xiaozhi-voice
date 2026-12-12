@@ -71,7 +71,7 @@ public final class GroupService {
     /** 群组动作和上下线事件均来自 Minecraft 服务端主线程。 */
     public void handle(UUID player, GroupPacket packet) {
         GroupAction action = packet.action();
-        if (!enabled.getAsBoolean()) {
+        if (action != GroupAction.LEAVE && !enabled.getAsBoolean()) {
             send.accept(player, GroupPacket.error(action, "服务端已关闭群组功能"));
             return;
         }

@@ -1,11 +1,12 @@
 package com.xiaozhi.voice.server;
 
-import com.xiaozhi.voice.audio.spatial.Vec3;
+import com.xiaozhi.voice.protocol.Protocol;
 import com.xiaozhi.voice.protocol.ProtocolException;
 import com.xiaozhi.voice.protocol.UdpCodec;
 import com.xiaozhi.voice.protocol.UdpPacket;
 import com.xiaozhi.voice.protocol.config.ConfigStore;
 import com.xiaozhi.voice.protocol.data.ConfigKey;
+import com.xiaozhi.voice.protocol.data.ConfigSnapshot;
 import com.xiaozhi.voice.protocol.data.PlayerVoiceState;
 import com.xiaozhi.voice.protocol.packet.udp.UdpAuthAckPacket;
 import com.xiaozhi.voice.protocol.packet.udp.UdpAuthPacket;
@@ -50,7 +51,7 @@ public class VoiceServer {
 
     private static final Logger LOG = LoggerFactory.getLogger(VoiceServer.class);
 
-    /** 单个数据报最大接收长度。MTU 上限 1400 + 头部，留余量。 */
+    /** 单个数据报最大接收长度。Opus 上限 1275 + 头部，留余量。 */
     private static final int RECV_BUFFER = 4096;
     /** socket 接收缓冲区，调大以减少突发时的丢包。 */
     private static final int SOCKET_RECV_BUFFER = 1 << 20;
@@ -236,7 +237,9 @@ public class VoiceServer {
         if (packet instanceof UdpMicPacket mic) {
             handleMic(session, mic);
         } else if (packet instanceof UdpLoopbackPacket echo) {
-            if (session.acceptSequence(echo.sequence())) sendEncrypted(session, echo);
+            if (session.acceptSequence(echo.sequence()) && echo.opus().length <= config.getInt(ConfigKey.MTU_SIZE)) {
+                sendEncrypted(session, echo);
+            }
         } else if (packet instanceof UdpKeepAlivePacket keepAlive) {
             // 空闲时客户端也必须收到加密回包，否则会把在线服务端当成已断线。
             sendEncrypted(session, keepAlive);
@@ -256,7 +259,7 @@ public class VoiceServer {
     private void handleAuth(UdpAuthPacket auth, SocketAddress from) {
         UUID playerId = auth.playerId();
 
-        if (auth.protocolVersion() != com.xiaozhi.voice.protocol.Protocol.VERSION) {
+        if (auth.protocolVersion() != Protocol.VERSION) {
             sendPlain(UdpAuthAckPacket.fail(
                     "协议版本不兼容", auth.nonce()), from);
             return;
@@ -279,7 +282,8 @@ public class VoiceServer {
             LOG.debug("玩家 {} 重连，替换旧会话", playerId);
         }
 
-        ServerSession session = new ServerSession(playerId, from, key);
+        ServerSession session = new ServerSession(playerId, from, key,
+                config.getInt(ConfigKey.KEEP_ALIVE), System.currentTimeMillis());
         sessions.put(playerId, session);
 
         sendPlain(UdpAuthAckPacket.ok(auth.nonce()), from);
@@ -290,7 +294,8 @@ public class VoiceServer {
 
     private void handleMic(ServerSession session, UdpMicPacket mic) {
         // 序号防重放
-        if (!session.acceptSequence(mic.sequence())) {
+        if (!session.acceptSequence(mic.sequence()) || mic.opusData().length == 0
+                || mic.opusData().length > config.getInt(ConfigKey.MTU_SIZE)) {
             return;
         }
 
@@ -301,21 +306,18 @@ public class VoiceServer {
 
         PlayerVoiceState speakerState = states.get(session.playerId());
 
-        // 配置每次现读，实现热重载
-        double maxDistance = config.getDouble(ConfigKey.MAX_VOICE_DISTANCE);
-        double whisperDistance = config.getDouble(ConfigKey.WHISPER_DISTANCE);
-        boolean spectatorInteraction = config.getBoolean(ConfigKey.SPECTATOR_INTERACTION);
-        boolean allowRecording = config.getBoolean(ConfigKey.ALLOW_RECORDING);
-
-        // 录音关闭且本包是录音数据时丢弃（目前协议未区分，留作扩展点）
-        if (!allowRecording) {
-            // 仍正常转发，只是不允许客户端录音；此处保留判断位置
-        }
-
-        boolean whisper = mic.whisper() || speakerState.whispering();
+        // 服务端组籍和在途群组标志均须尊重。关闭群组或已退组时丢弃，不降级为附近广播。
         String groupId = speakerState.groupId();
         boolean groupOnly = groupId != null || mic.groupOnly();
-        int range = groupId == null ? 0 : groupRange.applyAsInt(groupId);
+        if (groupOnly && (groupId == null || !config.getBoolean(ConfigKey.ENABLE_GROUPS))) return;
+
+        boolean whisper = mic.whisper() || speakerState.whispering();
+        int range = groupOnly ? groupRange.applyAsInt(groupId) : 0;
+        double maxDistance = ConfigSnapshot.effectiveBroadcastRange(
+                config.getDouble(ConfigKey.MAX_VOICE_DISTANCE), config.getDouble(ConfigKey.BROADCAST_RANGE));
+        if (!groupOnly && maxDistance <= 0) return;
+        double whisperDistance = config.getDouble(ConfigKey.WHISPER_DISTANCE);
+        boolean spectatorInteraction = config.getBoolean(ConfigKey.SPECTATOR_INTERACTION);
 
         Collection<PlayerView> listeners = players.onlinePlayers();
         for (PlayerView listener : listeners) {
@@ -400,19 +402,13 @@ public class VoiceServer {
             return;
         }
         int keepAlive = config.getInt(ConfigKey.KEEP_ALIVE);
-        long timeout = (long) keepAlive * 3;
-
-        java.util.List<UUID> expired = new java.util.ArrayList<>();
-        sessions.forEach((id, s) -> {
-            if (s.millisSinceLastPacket() > timeout) {
-                expired.add(id);
+        long now = System.currentTimeMillis();
+        sessions.forEach((id, session) -> {
+            if (session.timedOut(now, keepAlive) && sessions.remove(id, session)) {
+                authenticator.expireSession(id, session.key());
+                LOG.info("玩家 {} 语音超时，已断开", id);
             }
         });
-        for (UUID id : expired) {
-            sessions.remove(id);
-            authenticator.revoke(id);
-            LOG.info("玩家 {} 语音超时，已断开", id);
-        }
 
         authenticator.sweepExpired();
     }

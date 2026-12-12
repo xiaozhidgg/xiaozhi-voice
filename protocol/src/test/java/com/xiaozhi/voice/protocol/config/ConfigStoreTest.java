@@ -33,6 +33,8 @@ class ConfigStoreTest {
         assertEquals(24454, store.getInt(ConfigKey.PORT));
         assertEquals(48.0, store.getDouble(ConfigKey.MAX_VOICE_DISTANCE));
         assertTrue(store.getBoolean(ConfigKey.ENABLE_GROUPS));
+        assertFalse(store.getBoolean(ConfigKey.FORCE_VOICE_CHAT));
+        assertFalse(store.getBoolean(ConfigKey.ALLOW_RECORDING));
     }
 
     @Test
@@ -308,6 +310,10 @@ class ConfigStoreTest {
 
         store.set(ConfigKey.BROADCAST_RANGE, 32.0);
         assertEquals(32.0, store.toSnapshot(1).effectiveBroadcastRange());
+        store.set(ConfigKey.BROADCAST_RANGE, 200.0);
+        assertEquals(64.0, store.toSnapshot(1).effectiveBroadcastRange());
+        store.set(ConfigKey.BROADCAST_RANGE, 0.0);
+        assertEquals(0.0, store.toSnapshot(1).effectiveBroadcastRange());
     }
 
     @Test

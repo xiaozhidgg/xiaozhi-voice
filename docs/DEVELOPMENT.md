@@ -5,7 +5,7 @@
 > 目标平台：Fabric / NeoForge / Forge × Minecraft 1.20.1 / 1.21.1（6 个构建目标）
 > 许可证：MIT（复用的第三方代码保留原许可，见 [许可证与署名](#7-许可证与署名)）
 > 仓库：https://github.com/xiaozhidgg/xiaozhi-voice（单项目仓库，旧的 `vcconfig` 已移除）
-> 当前开发版本：`0.4.0`　协议版本：`2`（与 0.2.0 兼容）
+> 当前开发版本：`0.4.6`（本地验证）　协议版本：`2`（本次不变）
 
 本文档面向参与开发的人，说明整体架构、模块划分、关键协议和实现约束。
 任务拆分、开发过程与版本记录见 [任务清单](TASKS.md)。
@@ -19,7 +19,7 @@
 | **服务端单点配置** | 所有影响语音行为的配置只在服务端一份，客户端进服时自动获取，无需玩家手动配置 |
 | **热重载** | OP 在游戏内改配置后立即生效，无需重启服务器 |
 | **游戏内 UI 改配置** | OP 通过 GUI 修改服务端配置，不碰配置文件 |
-| **客户端自动同步** | 配置变更后服务端主动推送给所有在线玩家，客户端自动应用 |
+| **客户端自动同步** | 推送项变更后，服务端向已完成兼容握手的在线客户端发送完整快照，客户端自动应用 |
 | **玩家零配置** | 玩家装上客户端 mod 即可用，进服自动连接语音服务 |
 | **跨加载器互通** | Fabric / NeoForge / Forge 的玩家能在同一个服务器里互相通话 |
 
@@ -142,15 +142,17 @@ xiaozhi-voice/
 ```java
 // 编码器：PCM → Opus（输入 960*2*2 字节 PCM，48kHz 立体声 20ms 帧）
 OpusEncoder.encode(byte[] pcm)      // 返回 Opus 包
-OpusEncoder.silence()               // 静音包，用于结束播放
+OpusEncoder.silence()               // 可生成静音包，停止采集时不补发尾包
 OpusDecoder.decode(byte[] opus)     // 返回 PCM
 
 // 采集：麦克风 → 滤波 → Opus → 回调发包
 new MicRecorder(Microphone microphone, Consumer<byte[]> packetConsumer)
 start() / stop() / isRecording() / isSpeechDetected()
+configureEncoder(String codec, int mtuSize) // 由采集线程在编码前应用
 
 // 空间音频：主线程调用
 SpatialAudioEngine.play(UUID speaker, Vec3 position, byte[] pcm, float maxDistance)
+SpatialAudioEngine.playGroup(UUID speaker, Vec3 position, byte[] pcm)
 SpatialAudioEngine.updateListener(Vec3 pos, Vec3 forward, Vec3 up)
 SpatialAudioEngine.setAttenuation(Attenuation model)
 ```
@@ -168,23 +170,23 @@ Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅
 
 `Protocol.VERSION = 2`（0.2.0 起）。注意 `ConfigSnapshot` 的 `encode/decode`
 按字段顺序读写，**新增字段只能加在 record 末尾**，否则老客户端会整体错位。
-0.3.0 只改 HUD，协议仍是 2，与 0.2.0 可互通。
+六端通过 `ClientManager.sendHello()` 发送协议版本、模组版本和能力位。`Protocol.modVersion()` 从 `protocol:processResources` 按 `mod_version` 生成的 `xiaozhi-voice-version.txt` 读取版本，未处理资源时回退到 `dev`。版本字符串仅用于诊断，不参与协议协商。
 
-### 3.3 `common/config/` —— 配置系统
+### 3.3 `protocol/config/` —— 配置系统
 
 **这是本项目的核心需求之一**，设计要点：
 
-1. **单一配置源**：所有配置只在服务端 `config/xiaozhi-voice/server.toml` 一份
+1. **单一配置源**：服务端配置保存在 `config/xiaozhi-voice/server.toml`，个人偏好由客户端单独保存
 2. **热重载**：改完立即生效，服务端运行时读取，不缓存
-3. **配置快照**：客户端进服时收到完整快照，之后增量同步
-4. **推送同步**：配置变更后服务端主动推送给所有在线玩家
+3. **配置快照**：客户端完成握手后收到完整快照
+4. **推送同步**：推送项变更后，服务端向已完成兼容握手的在线客户端发送完整快照
 
 配置分为三类，影响生效方式：
 
 | 类别 | 生效方式 | 举例 |
 |---|---|---|
-| **实时** | 服务端每次发包时读取，改完下一帧生效 | 最大距离、耳语距离、群组开关、权限 |
-| **需推送** | 服务端重发配置快照，客户端应用 | 编码模式、MTU、录音开关 |
+| **实时** | 服务端每次发包时读取，改完下一帧生效 | 最大距离、耳语距离、广播范围、强制握手 |
+| **需推送** | 服务端重发配置快照，客户端应用 | 编码模式、MTU、保活间隔、群组开关 |
 | **需重启** | 先保存，服务端下次启动时应用 | 语音端口、绑定地址 |
 
 ### 3.4 `common/server/` —— 服务端
@@ -195,16 +197,16 @@ Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅
 - 握手与认证（防伪造、防重放）
 - 接收麦克风包 → 按距离/群组转发给目标玩家
 - 保活（keep-alive）与超时清理
-- 音频包加密（可选，AES）
+- 音频包加密（AES-128-GCM，见 4.2）
 
 **距离计算**（服务端做，不在客户端）：
 
 ```
-1. 收到说话者的麦克风包
-2. 遍历在线玩家，计算距离
-3. 距离 > max_voice_distance → 丢弃
-4. 距离 ≤ whisper_distance 且包标记为耳语 → 缩小转发范围
-5. 其余情况 → 附加距离信息转发给目标玩家
+1. 丢弃空帧和超过 mtu_size 的 Opus 载荷。
+2. 说话者在组内或包标记为群组时，只走群组路由。禁组或已退组则丢弃，不转附近。
+3. 群组只发给同组成员；群距为 0 时不限距离，否则只发给同维度且在群距内的成员。
+4. 附近语音只发给同维度玩家。broadcast_range 为负时用 max_voice_distance，否则取两者较小值。
+5. 转发上限为 0 时关闭附近语音和耳语；耳语还需取上述上限和 whisper_distance 的较小值。
 ```
 
 **为什么距离计算在服务端**：客户端只负责按收到的距离信息做音量衰减，
@@ -227,7 +229,12 @@ Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅
 **触发方式**（`activation_mode`，服务端下发）：
 - `PUSH_TO_TALK`（默认）：按住说话键录音，松开停止。
 - `VOICE_ACTIVITY`：录音常开，`MicRecorder` 内 VAD 判定，静音帧直接丢弃不发包。
-  耳语始终是独立键位，两种模式下都生效。
+
+耳语是独立键位。连接后先同步一次，按下或松开时立即上报，不再受 500 ms 节流影响。
+
+**采集和播放**：在按键模式下松开说话键、闭麦、输入音量归零或断线时，采集器使旧会话失效，异步停止、清空并关闭线路。下次采集重置 Opus 历史。测试和通话使用独立的录音器与回调；切设备时停止测试。`SpeakerDecoders` 按 UUID 分配解码器，最多 128 路，按最近使用顺序淘汰，闲置 5 秒后释放。静音或断开时同步清理相应的播放状态。
+
+**实时字幕**：转写握手最多等待 1700 ms，每位说话者最多缓存 97 帧压缩语音。成功后按 40 ms 节奏发送，积压消退后恢复常规队列；超时或静音时丢弃等待中的音频。
 
 **跨平台边界**：收包线程只入 `LinkedBlockingQueue`，OpenAL 调用必须在客户端主线程；
 队列满时丢弃最旧包（语音场景新数据更重要）。`ClientEnvironment` 抽象掉平台差异
@@ -244,6 +251,7 @@ Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅
 
 - 用 LWJGL OpenAL 绑定（`org.lwjgl:lwjgl-openal`，compileOnly）
 - 每个说话者一个 `SpatialSource`，位置随音频包刷新，空闲超时回收
+- 附近语音在播放前将左右声道取平均，使用单声道做 3D 定位；群组保留立体声，使用相对于听者的原点。切换时先解绑旧缓冲队列，网络音频格式不变。
 - 监听者（Listener）位置 = 本地玩家的相机位置
 - `AL_ROLLOFF_FACTOR = 0`，禁用 OpenAL 自带衰减；每帧按 `Attenuation` 计算目标增益并写 `AL_GAIN`
 - 三种可选模型（服务端 `attenuation_model` 下发，客户端收到 `ConfigPacket` 立即切换）：
@@ -260,7 +268,7 @@ Minecraft 自带 LWJGL 核心与 OpenAL，但不包含 Opus；最终 Mod JAR 仅
 | 包名 | 方向 | 用途 |
 |---|---|---|
 | `HelloPacket` | C→S | 客户端声明协议版本与兼容信息 |
-| `WelcomePacket` | S→C | 服务端返回协议版本、语音 UDP 端口、密钥 |
+| `WelcomePacket` | S→C | 服务端返回协议版本、语音地址、UDP 端口与可选能力 |
 | `ConfigPacket` | S→C | 完整配置快照（进服时 + 变更时） |
 | `SecretPacket` | S→C | UDP 认证密钥（一次性） |
 | `PlayerStatePacket` | C→S / S→C | 玩家状态变更（静音/禁用/耳语/群组） |
@@ -310,23 +318,23 @@ Fabric / NeoForge / Forge 三个平台用**同一份编解码实现**，天然�
 | `voice_auto_detect_on_failure` | bool | false | 推送 | OP 开启后，客户端可在连接失败时用检测到的游戏 IP 重试一次，沿用公布的 UDP 端口；不改手填主机 |
 | `max_voice_distance` | double | 48 | 实时 | 最大语音距离（1~512 格） |
 | `whisper_distance` | double | 24 | 实时 | 耳语距离（1~256 格） |
-| `broadcast_range` | double | -1 | 实时 | 转发距离上限，<0 = 跟随最大距离 |
+| `broadcast_range` | double | -1 | 实时 | 附近语音和耳语的转发上限（-1~512 格）；负数跟随最大距离，0 禁止转发这两类语音，不影响群组 |
 | `codec` | enum | VOIP | 推送 | VOIP / AUDIO |
 | `attenuation_model` | enum | LINEAR | 推送 | LINEAR / INVERSE / THRESHOLD（0.2.0 新增） |
 | `activation_mode` | enum | PUSH_TO_TALK | 推送 | PUSH_TO_TALK / VOICE_ACTIVITY（0.2.0 新增） |
-| `mtu_size` | int | 1275 | 推送 | 音频包最大字节数，256~1400 |
-| `enable_groups` | bool | true | 实时 | 是否允许群组 |
+| `mtu_size` | int | 1275 | 推送 | 单帧 Opus 载荷 256~1275 字节，不含协议与加密头；旧配置超上限时回退到默认值 |
+| `enable_groups` | bool | true | 推送 | 关闭时暂停群组语音，保留成员关系，仍可主动退出 |
 | `max_group_size` | int | 16 | 实时 | 群组人数上限，2~128 |
-| `allow_recording` | bool | true | 推送 | 是否允许客户端录音 |
-| `keep_alive` | int | 1000 | 实时 | 保活间隔（200~10000ms） |
+| `allow_recording` | bool | false | 推送 | 仅保留 v2 字段；未实现通话录音，Hello 不声明此能力，不控制字幕 |
+| `keep_alive` | int | 1000 | 推送 | 保活间隔（200~10000 ms）；缩短后客户端下个 tick 发心跳，已有会话享有过渡宽限 |
 | `spectator_interaction` | bool | false | 实时 | 观战者能否通话 |
-| `force_voice_chat` | bool | false | 实时 | 强制安装客户端 mod |
+| `force_voice_chat` | bool | false | 实时 | 要求登录或开启强制模式后 300 个服务端 tick 内完成 v2 Hello（20 TPS 时约 15 秒）；本地单人房主豁免，不检查 UDP 或麦克风 |
 | `allow_pings` | bool | true | 实时 | 是否允许语音标记位置 |
 
 "生效"列对应 `ApplyMode`：
 - **LIVE（实时）**：服务端每次发包现读，改完下一帧生效，不推送。
 - **PUSH（推送）**：服务端广播 `ConfigPacket`，客户端立即应用；衰减模型切换不重连，
-  编码模式变化会重建解码器。
+  编码模式变化会清空旧播放状态；编码器在采集线程应用新模式和 MTU，不截断已编码的包。
 - **RESTART（重启）**：仅写盘，下次启动生效。
 
 TOML 解析容错优先：非法行跳过而不是报错，避免手改配置写错一个字符就起不来服务端。
@@ -338,11 +346,11 @@ OP 在 GUI 或命令中改配置
       ↓
 AdminConfigService → ConfigStore.applySaved(...) → 先写 TOML，成功后更新内存
       ↓
-ConfigChangeEvent 触发
+按变更项的 ApplyMode 处理
       ↓
    ┌──┴────────────────────────┐
    │  实时项：什么都不做         │  服务端下次发包即读取新值
-   │  需推送项：广播 ConfigPacket │  所有在线玩家收到并应用
+   │  需推送项：广播 ConfigPacket │  已完成兼容握手的客户端收到并应用
    │  需重启项：仅保存           │  下次启动后生效
    └──┬────────────────────────┘
       ↓
@@ -352,7 +360,7 @@ ConfigChangeEvent 触发
 ### 5.3 OP 配置菜单
 
 **原生配置页**：在 **G → 服务端配置** 打开。支持查看和编辑同一套配置项，保存单项或恢复该项默认值。
-客户端通过 MC 通道的 `AdminConfigPacket` 读写；服务端每次校验 OP 权限，失败时不返回配置表。
+客户端通过 MC 通道的 `AdminConfigPacket` 读写；服务端每次校验权限（OP 等级 ≥ 2，或集成服务器的本地房主），失败时不返回配置表。
 `WelcomePacket` 末尾的可选能力位用于隐藏旧服不支持的入口，旧版语音协议仍可互通。
 
 **保留的命令入口**：`/xiaozhivoice` 打开聊天栏可点击菜单，而不是箱子 GUI。
@@ -386,7 +394,7 @@ OP 权限用 Brigadier 内建 `requires(s -> s.hasPermission(2))` 校验。
 
 按 **G → 客户端设置** 可切换激活模式、调整总音量和在线玩家音量。音量设定为 0–150%，默认 100%，单人音量按 UUID 保存，和总音量相乘。激活方式默认跟随服务端，也可只在本机覆盖。设置与 HUD 共同写入客户端实例下的 `config/xiaozhi-voice-client.properties`，服务端配置不变。
 
-调试页可显示输入与播放电平、UDP 保活 RTT、发送尝试、接收队列与播放丢弃。启用后每 5 秒向客户端日志写一行 `[VoiceDebug]`，只记录状态和计数，不保存音频；麦克风测试只在本机采样，不发送语音。
+调试页可显示输入与播放电平、UDP 保活 RTT、发送尝试、接收队列与播放丢弃。启用后每 5 秒向客户端日志写一行 `[VoiceDebug]`，只记录状态和计数，不保存音频；本地试听不联网，服务端试听只向本人回送；字幕麦克风测试会向配置的转写服务发送测试语音。三者均不向其他玩家广播。
 
 注册方式按平台：Fabric 用 `KeyBindingHelper.registerKeyBinding`，
 Forge / NeoForge 用 `RegisterKeyMappingsEvent.register`。
@@ -481,6 +489,8 @@ CI 解压 jar 校验 `McCodec` / `VoiceServer` / `DistanceFilter` / `ClientManag
 `VoiceServerManager` 等关键类必须存在。产物命名：
 `xiaozhi-voice-{loader}-{mcVersion}-{mod_version}.jar`。
 
+本地验收时按完整文件名取包，避免误检同目录的旧版或其他 MC 版本。除 CI 列出的关键类和 Opus 原生库，还要检查 `SpeakerDecoders`、`VoiceHandshake`、根目录的 `xiaozhi-voice-version.txt` 及加载器元数据，确认版本一致。
+
 ### 6.3 settings.gradle 读参数的正确方式
 
 settings 脚本里没有 `project` 对象，`Settings` 上也没有 `findProperty` 方法。
@@ -572,6 +582,6 @@ Apache-2.0 与 MIT 兼容：MIT 代码可以包含 Apache-2.0 代码，
 | `javax.sound` 设备兼容性 | 少数声卡驱动异常 | 音频初始化失败只禁用语音，不影响游戏 |
 | 跨版本协议兼容 | 客户端与服务端协议版本不匹配 | `HelloPacket` + `WelcomePacket` 校验 `Protocol.VERSION`，不兼容时提示 |
 | 配置字段顺序变动 | 老客户端解析新快照会整体错位 | 新字段只能追加在 `ConfigSnapshot` record 末尾 |
-| 未做真实联机试听 | 逻辑与端到端单测通过，但未在多玩家实战环境验证音质 | 0.3.0 仍标记为"逻辑完备、待实战验证" |
+| 未做真实联机试听 | 逻辑与端到端单测通过，但未在多玩家实战环境验证音质 | 0.4.6 仍需实机验证麦克风启停、多人方位和跨加载器连接 |
 | HUD 名字开关无游戏内入口 | 目前只能改客户端 Properties 文件 | `config/xiaozhi-voice-client.properties` 的 `hud.showNames=false`，后续可加设置项 |
 | HUD 只显示说过话的人 | 客户端不知道"附近但没说话"的玩家 | 自己常驻；要显示全部玩家需服务端下发列表，属于更大改动 |

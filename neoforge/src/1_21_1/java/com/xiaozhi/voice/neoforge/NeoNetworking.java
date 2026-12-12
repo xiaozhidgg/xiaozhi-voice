@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.handling.DirectionalPayloadHandler;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.slf4j.Logger;
@@ -33,15 +34,10 @@ public final class NeoNetworking {
     /** 注册双向载荷。 */
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(NETWORK_VERSION);
-
-        // 客户端 → 服务端：握手、状态上报、群组操作
-        registrar.playToServer(NeoVoicePayload.TYPE, NeoVoicePayload.CODEC,
-                NeoNetworking::handleOnServer);
-
-        // 服务端 → 客户端：握手回应、密钥、配置、群组更新
-        registrar.playToClient(NeoVoicePayload.TYPE, NeoVoicePayload.CODEC,
-                NeoNetworking::handleOnClient);
+        // 同一个载荷 ID 在 PLAY 阶段只能注册一次。是否强制安装由登录后的 Hello 策略决定。
+        PayloadRegistrar registrar = event.registrar(NETWORK_VERSION).optional();
+        registrar.playBidirectional(NeoVoicePayload.TYPE, NeoVoicePayload.CODEC,
+                new DirectionalPayloadHandler<>(NeoNetworking::handleOnClient, NeoNetworking::handleOnServer));
     }
 
     private static void handleOnServer(NeoVoicePayload payload, IPayloadContext context) {
@@ -73,7 +69,7 @@ public final class NeoNetworking {
     // ── 发送 ────────────────────────────────────────────────
 
     public static void sendToPlayer(ServerPlayer player, McPacket packet) {
-        if (player.connection == null) {
+        if (player.connection == null || !player.connection.hasChannel(NeoVoicePayload.TYPE)) {
             return;
         }
         PacketDistributor.sendToPlayer(player,
@@ -84,7 +80,7 @@ public final class NeoNetworking {
         byte[] data = McCodec.encode(packet);
         NeoVoicePayload payload = new NeoVoicePayload(data);
         for (ServerPlayer player : players) {
-            if (player.connection != null) {
+            if (player.connection != null && player.connection.hasChannel(NeoVoicePayload.TYPE)) {
                 PacketDistributor.sendToPlayer(player, payload);
             }
         }

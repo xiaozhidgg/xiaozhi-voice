@@ -142,7 +142,11 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
 
     @Override
     public void sendToServer(McPacket packet) {
-        ForgeNetworking121.sendToServer(packet);
+        var connection = Minecraft.getInstance().getConnection();
+        if (connection != null && (connection.getConnection().isMemoryConnection()
+                || ForgeNetworking121.CHANNEL.isRemotePresent(connection.getConnection()))) {
+            ForgeNetworking121.sendToServer(packet);
+        }
     }
 
     @Override

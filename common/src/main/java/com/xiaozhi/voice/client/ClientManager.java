@@ -29,11 +29,10 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongSupplier;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /**
  * 客户端语音管理器。
@@ -60,8 +59,6 @@ public class ClientManager {
     private static final long CONNECTION_TIMEOUT_MS = 10_000L;
     /** 为 MC 握手响应及 UDP 认证分别保留一段等待时间。 */
     private static final long HANDSHAKE_TIMEOUT_MS = 5_000L;
-    /** 音频包与语音状态上报的节流（毫秒）。 */
-    private static final long STATE_REPORT_INTERVAL_MS = 500L;
 
     public enum State {
         DISCONNECTED,
@@ -77,7 +74,7 @@ public class ClientManager {
     private volatile State state = State.DISCONNECTED;
     private volatile VoiceClient voiceClient;
     private final ClientVoiceSettings localSettings = new ClientVoiceSettings();
-    private volatile boolean microphoneTest, microphoneMuted, hearingDisabled;
+    private volatile boolean microphoneMuted, hearingDisabled;
     private volatile Monitor monitor = Monitor.NONE;
     private volatile long monitorToken;
     private volatile boolean loopbackSupported;
@@ -108,17 +105,6 @@ public class ClientManager {
     private volatile GroupPacket latestGroupList;
     private volatile GroupPacket latestGroupUpdate;
 
-    /**
-     * 最近一次听到某玩家说话的时间戳。
-     *
-     * <p>HUD 用它显示"谁在说话"。用时间戳而非布尔标志：
-     * 音频包是离散到达的，只看最后一包判断不出"已经停了"。
-     */
-    private final Map<UUID, Long> lastHeard = new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** 超过这么久没收到音频，就算他不在说话了。 */
-    private static final long SPEAKING_TIMEOUT_MS = 500L;
-
     /** HUD 位置与拖拽状态（仅客户端本地）。 */
     private final HudPosition hudPosition = new HudPosition();
     private volatile byte[] secret;
@@ -134,18 +120,19 @@ public class ClientManager {
     private volatile boolean captionMicActive;
     private long captionMicDeadline;
     private String liveOutputDevice = "";
-    private OpusDecoder decoder;
+    private final SpeakerDecoders speakerDecoders;
+    private long nextDecoderWarningAt;
     private Microphone microphone;
-    private MicRecorder recorder;
+    private volatile MicRecorder recorder;
+    private volatile MicRecorder testRecorder;
 
     // 说话状态
     private volatile boolean talking;
     private volatile boolean whispering;
-
+    private boolean whisperReported;
 
     // 定时
-    private long lastKeepAlive;
-    private long lastStateReport;
+    private long lastKeepAlive, keepAliveGraceUntil;
     private long nextReconnectAt;
     private long authDeadline;
     private long reconnectDelay = RECONNECT_BASE_MS;
@@ -155,6 +142,11 @@ public class ClientManager {
     }
 
     ClientManager(ClientEnvironment env, UUID playerId, LongSupplier clock) {
+        this(env, playerId, clock, new SpeakerDecoders(LwjglOpusDecoder::new));
+    }
+
+    ClientManager(ClientEnvironment env, UUID playerId, LongSupplier clock, SpeakerDecoders speakerDecoders) {
+        this.speakerDecoders = speakerDecoders;
         this.env = env;
         this.playerId = playerId;
         this.clock = clock;
@@ -182,11 +174,8 @@ public class ClientManager {
                 env.notifyPlayer("语音输出设备不可用，已使用默认设备");
             }
             audioEngine.setPlayerGain(localSettings::playbackMultiplier);
-            decoder = new LwjglOpusDecoder();
             microphone = new Microphone(localSettings.inputDevice().isEmpty() ? null : localSettings.inputDevice());
-            recorder = new MicRecorder(microphone, this::onMicPacket);
-            recorder.setInputVolume(localSettings.microphoneVolume());
-            recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
+            recorder = createCapture(microphone);
             refreshMicMeter();
             LOG.info("客户端音频资源已初始化");
         } catch (Throwable t) {
@@ -198,10 +187,8 @@ public class ClientManager {
 
     /** 玩家退服时调用。 */
     public void shutdown() {
-        closeCaptionMicTest();
-        setMicrophoneTest(false);
-        saveClientSettings();
         disconnectVoice();
+        saveClientSettings();
         shutdownAudio();
         if (captions != null) { captions.close(); captions = null; }
         config = null;
@@ -233,10 +220,7 @@ public class ClientManager {
             microphone.close();
             microphone = null;
         }
-        if (decoder != null) {
-            decoder.close();
-            decoder = null;
-        }
+        speakerDecoders.clear();
         if (audioEngine != null) {
             audioEngine.close();
             audioEngine = null;
@@ -284,6 +268,7 @@ public class ClientManager {
     /** 收到服务端握手回应。 */
     public void onWelcome(WelcomePacket welcome) {
         if (welcome.protocolVersion() != com.xiaozhi.voice.protocol.Protocol.VERSION) {
+            disconnectVoice();
             env.notifyError("语音协议版本不兼容（服务端 " + welcome.protocolVersion()
                     + "，客户端 " + com.xiaozhi.voice.protocol.Protocol.VERSION + "）");
             state = State.FAILED;
@@ -322,7 +307,20 @@ public class ClientManager {
     public void onConfig(ConfigPacket packet) {
         ConfigSnapshot newConfig = packet.snapshot();
         ConfigSnapshot old = this.config;
+        long previousInterval = keepAliveInterval();
         this.config = newConfig;
+        configureEncoder(recorder);
+        configureEncoder(testRecorder);
+        long interval = keepAliveInterval();
+        if (state == State.CONNECTED && interval < previousInterval) {
+            long now = clock.getAsLong();
+            lastKeepAlive = now - interval; // 下一 tick 立即发，勿等旧周期。
+            // syncState 在发心跳之前执行。仅保护旧阈值内的连接，且不超过原超时期限。
+            long remaining = receiveTimeout(previousInterval) - voiceClient.millisSinceLastReceive();
+            if (receiveTimeout(interval) < receiveTimeout(previousInterval) && remaining > 0) {
+                keepAliveGraceUntil = now + Math.min(CONNECTION_TIMEOUT_MS, remaining);
+            }
+        }
 
         // 衰减模型变了要立刻生效（不重连、不重启）
         Attenuation model = Attenuation.byName(newConfig.attenuationModel());
@@ -359,7 +357,7 @@ public class ClientManager {
         // 编解码参数变了 → 重建解码器
         if (!newConfig.codec().equals(old.codec())) {
             LOG.info("编码模式变更: {} → {}", old.codec(), newConfig.codec());
-            rebuildDecoder();
+            clearPlayback();
         }
 
     }
@@ -393,16 +391,14 @@ public class ClientManager {
     public int activeVoicePort() { return advertisedVoicePort; }
     public boolean usingVoiceFallback() { return voiceFallback!=null; }
 
-    private void rebuildDecoder() {
-        if (decoder != null) {
-            decoder.close();
-        }
-        try {
-            decoder = new LwjglOpusDecoder();
-        } catch (Throwable t) {
-            LOG.error("重建解码器失败", t);
-            decoder = null;
-        }
+    private void clearPlayback() {
+        speakerDecoders.clear();
+        if (audioEngine != null) audioEngine.clearSources();
+    }
+
+    private void removeSpeaker(UUID id) {
+        speakerDecoders.remove(id);
+        if (audioEngine != null) audioEngine.remove(id);
     }
 
     // ── 连接管理 ────────────────────────────────────────────
@@ -421,7 +417,7 @@ public class ClientManager {
         }
         state = State.CONNECTING;
         authDeadline = clock.getAsLong() + HANDSHAKE_TIMEOUT_MS;
-        voiceClient = new VoiceClient(playerId);
+        voiceClient = createVoiceClient(playerId);
         try {
             voiceClient.connect(voiceAddress, secret);
             // 密钥一次性，用掉就清空，重连要重新申请
@@ -432,12 +428,15 @@ public class ClientManager {
         }
     }
 
+    VoiceClient createVoiceClient(UUID id) { return new VoiceClient(id); }
+
     private void disconnectVoice() {
+        keepAliveGraceUntil = lastKeepAlive = 0;
+        stopCapture();
+        clearPlayback();
+        whisperReported = false;
+        whispering = false;
         if (captions != null) captions.reset();
-        if (recorder != null && recorder.isRecording()) {
-            recorder.stop();
-            talking = false;
-        }
         if (voiceClient != null) {
             voiceClient.disconnect();
             voiceClient = null;
@@ -485,7 +484,7 @@ public class ClientManager {
     public void tick() {
         if (env.localPlayer() == null) {
             // 不在世界里，停止一切
-            if (state != State.DISCONNECTED) {
+            if (state != State.DISCONNECTED || isMicrophoneTesting() || hasCaptionMicTest()) {
                 disconnectVoice();
             }
             return;
@@ -508,6 +507,7 @@ public class ClientManager {
         }
 
         // 播放音频（必须在主线程）
+        speakerDecoders.expire(now);
         playIncoming();
 
         // 更新监听者位置
@@ -548,14 +548,14 @@ public class ClientManager {
         } else if (vs == VoiceClient.State.AUTHENTICATING && now >= authDeadline) {
             connectionFailed("语音认证超时");
         } else if (vs == VoiceClient.State.DISCONNECTED && state == State.CONNECTED) {
-            state = State.DISCONNECTED;
+            disconnectVoice();
             env.notifyPlayer("语音连接已断开");
             scheduleReconnect(RECONNECT_BASE_MS);
         }
 
         // 超时检测
-        if (state == State.CONNECTED
-                && voiceClient.millisSinceLastReceive() > Math.max(CONNECTION_TIMEOUT_MS, 3 * keepAliveInterval())) {
+        if (state == State.CONNECTED && now >= keepAliveGraceUntil
+                && voiceClient.millisSinceLastReceive() > receiveTimeout(keepAliveInterval())) {
             connectionFailed("语音连接超时");
         }
     }
@@ -571,18 +571,18 @@ public class ClientManager {
     }
 
     private void playIncoming() {
-        if (voiceClient == null || decoder == null || audioEngine == null) {
+        if (voiceClient == null || audioEngine == null) {
             return;
         }
         voiceClient.drainIncoming(this::playSound);
     }
 
     private void playSound(UdpSoundPacket sound) {
-        if (audioEngine == null || decoder == null) {
+        if (audioEngine == null) {
             return;
         }
         // 本地静音
-        if (hearingDisabled || isLocalMuted(sound.speakerId())) {
+        if (hearingDisabled || isLocalMuted(sound.speakerId()) || localSettings.playbackMultiplier(sound.speakerId()) == 0) {
             return;
         }
         PlayerView speaker = sound.fromGroup() ? null : env.playerById(sound.speakerId());
@@ -592,12 +592,22 @@ public class ClientManager {
             return;
         }
         CaptionSettings.Channel channel = CaptionSettings.Channel.of(sound.fromGroup(), sound.whisper());
-        if (captions != null && !microphoneTest && !playerId.equals(sound.speakerId()) &&
+        if (captions != null && !isMicrophoneTesting() && !playerId.equals(sound.speakerId()) &&
                 (sound.fromGroup() ? audioEngine.groupGain(sound.speakerId()) : audioEngine.effectiveGain(sound.speakerId(),position,sound.maxDistance())) > 0) {
             captions.audio(sound.speakerId(),channel,sound.opusData());
         }
-        byte[] pcm = decoder.decode(sound.opusData());
-        lastHeard.put(sound.speakerId(), System.currentTimeMillis());
+        long now = clock.getAsLong();
+        byte[] pcm;
+        try {
+            pcm = speakerDecoders.decode(sound.speakerId(), sound.opusData(), now);
+        } catch (RuntimeException | LinkageError error) {
+            removeSpeaker(sound.speakerId());
+            if (now >= nextDecoderWarningAt) {
+                nextDecoderWarningAt = now + 5_000;
+                LOG.warn("语音解码器不可用，稍后重试", error);
+            }
+            return;
+        }
         boolean queued = sound.fromGroup() ? audioEngine.playGroup(sound.speakerId(), position, pcm)
                 : audioEngine.play(sound.speakerId(), position, pcm, sound.maxDistance());
         if (localSettings.debug()) {
@@ -643,13 +653,10 @@ public class ClientManager {
      * <p>两种模式下耳语都是独立键位，随时可切。
      */
     private void updateTalking() {
-        if (recorder == null || voiceClient == null || microphoneTest || microphoneMuted) return;
-
-        // 耳语键在两种模式下都生效
-        boolean newWhisper = env.isWhisperDown();
-        if (newWhisper != whispering) {
-            whispering = newWhisper;
-            reportState();
+        updateWhisper();
+        if (!canCapture() || voiceClient == null || isMicrophoneTesting()) {
+            talking = false;
+            return;
         }
 
         boolean voiceActivated = "VOICE_ACTIVITY".equals(effectiveActivation());
@@ -661,47 +668,71 @@ public class ClientManager {
             if (!recorder.isRecording()) {
                 recorder.start();
             }
-            boolean speaking = recorder.isSpeechDetected();
-            if (speaking != talking) {
-                talking = speaking;
-                reportState();
-            }
+            talking = recorder.isSpeechDetected();
         } else {
             boolean shouldTalk = env.isPushToTalkDown();
             if (shouldTalk && !recorder.isRecording()) recorder.start();
             if (!shouldTalk && recorder.isRecording()) recorder.stop();
-            if (talking != shouldTalk) {
-                talking = shouldTalk;
-                reportState();
-            }
+            talking = shouldTalk && recorder.isRecording();
         }
     }
 
-    /** 麦克风编码完成后发送。 */
-    private void onMicPacket(byte[] opus) {
-        VoiceClient link = voiceClient;
-        if (microphoneTest) {
-            LiveCaptions trial = captionMicTest;
-            if (captionMicActive && trial != null && !microphoneMuted) {
-                trial.audio(playerId, CaptionSettings.Channel.NEARBY, opus);
-                return;
+    MicRecorder createRecorder(Microphone input, Consumer<byte[]> sink) {
+        return new MicRecorder(input, sink);
+    }
+
+    private void configureEncoder(MicRecorder capture) {
+        ConfigSnapshot snapshot = config;
+        if (capture != null && snapshot != null) capture.configureEncoder(snapshot.codec(), snapshot.mtuSize());
+    }
+
+    private MicRecorder createCapture(Microphone input) {
+        // 按录音器身份路由。即使测试帧在切换设备或结束测试后晚到，也不会发给其他玩家。
+        class Sink implements Consumer<byte[]> {
+            final MicRecorder source = createRecorder(input, this);
+
+            @Override public void accept(byte[] opus) {
+                VoiceClient link = voiceClient;
+                boolean groupOnly = currentGroup != null;
+                if (microphoneMuted || !source.isRecording()) return;
+                if (source == testRecorder) {
+                    onTestPacket(source, link, opus);
+                } else if (source == recorder && !isMicrophoneTesting() && link != null && link.isConnected()) {
+                    link.sendMic(opus, whispering, groupOnly);
+                    audioSent.incrementAndGet();
+                }
             }
-            Monitor active = monitor;
-            if (active == Monitor.LOCAL) {
-                if (!localMonitor.offer(opus)) { localMonitor.poll(); localMonitor.offer(opus); }
-            } else if (active == Monitor.SERVER && !microphoneMuted && link != null && loopbackSupported) {
-                link.sendLoopback(opus, monitorToken);
-            }
+        }
+        MicRecorder capture = new Sink().source;
+        configureEncoder(capture);
+        capture.setInputVolume(localSettings.microphoneVolume());
+        capture.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        return capture;
+    }
+
+    private void onTestPacket(MicRecorder source, VoiceClient link, byte[] opus) {
+        LiveCaptions trial = captionMicTest;
+        Monitor active = monitor;
+        long token = monitorToken;
+        if (source != testRecorder || microphoneMuted) return;
+        if (captionMicActive && trial != null) {
+            trial.audio(playerId, CaptionSettings.Channel.NEARBY, opus);
             return;
         }
-        if (microphoneMuted || link == null || !link.isConnected()) return;
-        link.sendMic(opus, whispering, currentGroup != null);
-        audioSent.incrementAndGet();
+        if (active == Monitor.LOCAL) {
+            if (!localMonitor.offer(opus)) { localMonitor.poll(); localMonitor.offer(opus); }
+        } else if (active == Monitor.SERVER && link != null && loopbackSupported) {
+            link.sendLoopback(opus, token);
+        }
     }
 
     private long keepAliveInterval() {
         ConfigSnapshot cfg = config;
-        return cfg == null ? 1000L : Math.max(200L, cfg.keepAlive());
+        return cfg == null ? 1000L : Math.max(200L, Math.min(10_000L, cfg.keepAlive()));
+    }
+
+    private static long receiveTimeout(long interval) {
+        return Math.max(CONNECTION_TIMEOUT_MS, 3 * interval);
     }
 
     public ClientVoiceSettings clientSettings() { return localSettings; }
@@ -740,9 +771,6 @@ public class ClientManager {
         calibration=null;
         captionMicActive=true;
         captionMicDeadline=clock.getAsLong()+20_000;
-        // Same input level and VAD as normal speech, with pre-roll so the first word can be tested.
-        recorder.setVadThresholdDb("VOICE_ACTIVITY".equals(effectiveActivation())?localSettings.activationThresholdDb():0);
-        recorder.setPrerollEnabled(true);
         if (setMicrophoneTest(true)) return true;
         closeCaptionMicTest();
         return false;
@@ -772,11 +800,14 @@ public class ClientManager {
     }
     public void setMasterVolume(int value) {
         localSettings.setMasterVolume(value);
+        if (localSettings.masterVolume() == 0) clearPlayback();
         if (captions != null) captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
     }
     public void setPlayerVolume(UUID id,int value) {
         localSettings.setPlayerVolume(id,value);
-        if (captions != null) captions.mute(id,value == 0 || isLocalMuted(id));
+        boolean silent = localSettings.playerVolume(id) == 0 || isLocalMuted(id);
+        if (silent) removeSpeaker(id);
+        if (captions != null) captions.mute(id, silent);
     }
 
     public List<String> inputDevices() { return Microphone.listDevices().stream().distinct().toList(); }
@@ -791,16 +822,13 @@ public class ClientManager {
         Microphone next = new Microphone(name.isEmpty() ? null : name);
         if (!name.isEmpty() && !name.equals(next.getMixerName())) { next.close(); return false; }
         MicRecorder capture;
-        try { capture = new MicRecorder(next, this::onMicPacket); }
+        try { capture = createCapture(next); }
         catch (RuntimeException | LinkageError e) { next.close(); return false; }
-        setMicrophoneTest(false);
+        stopCapture();
         if (recorder != null) recorder.close();
         if (microphone != null) microphone.close();
         microphone = next;
         recorder = capture;
-        talking = false;
-        capture.setInputVolume(localSettings.microphoneVolume());
-        capture.setNoiseStrength(localSettings.effectiveNoiseStrength());
         refreshMicMeter();
         localSettings.setInputDevice(name);
         return true;
@@ -810,6 +838,7 @@ public class ClientManager {
         SpatialAudioEngine next;
         try { next = SpatialAudioEngine.create(audioEngine == null ? Attenuation.LINEAR : audioEngine.attenuation(), name); }
         catch (RuntimeException | LinkageError e) { LOG.warn("切换语音输出失败", e); return false; }
+        closeCaptionMicTest();
         setMicrophoneTest(false);
         if (audioEngine != null) audioEngine.close();
         audioEngine = next;
@@ -821,12 +850,15 @@ public class ClientManager {
 
     public void setNoiseSuppression(boolean enabled,int strength) {
         localSettings.setNoiseSuppression(enabled,strength);
-        if (recorder!=null) recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        if (recorder != null) recorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
+        if (testRecorder != null) testRecorder.setNoiseStrength(localSettings.effectiveNoiseStrength());
     }
 
     public void setMicrophoneVolume(int percent) {
         localSettings.setMicrophoneVolume(percent);
+        if (localSettings.microphoneVolume() == 0) stopCapture();
         if (recorder != null) recorder.setInputVolume(localSettings.microphoneVolume());
+        if (testRecorder != null) testRecorder.setInputVolume(localSettings.microphoneVolume());
     }
 
     public boolean saveClientSettings() {
@@ -848,8 +880,9 @@ public class ClientManager {
     }
 
     private void refreshMicMeter() {
-        MicRecorder capture = recorder;
-        if (capture != null) capture.setInputMeter(localSettings.debug() || microphoneTest ? frame -> {
+        MicRecorder capture = activeRecorder();
+        if (capture != null) capture.setInputMeter(localSettings.debug() || isMicrophoneTesting() ? frame -> {
+            if (capture != activeRecorder()) return;
             micLevel = AudioUtil.measurePcm(frame, 1F);
             micLevelAt = System.currentTimeMillis();
             var measurement = calibration;
@@ -857,59 +890,85 @@ public class ClientManager {
         } : null);
     }
 
-    public boolean isMicrophoneTesting() { return microphoneTest; }
+    private MicRecorder activeRecorder() {
+        MicRecorder test = testRecorder;
+        return test == null ? recorder : test;
+    }
 
-    /** Diagnostic capture never sends PCM/Opus to other clients. */
+    private boolean canCapture() {
+        return recorder != null && !microphoneMuted && localSettings.microphoneVolume() > 0;
+    }
+
+    private void stopCapture() {
+        closeCaptionMicTest();
+        setMicrophoneTest(false);
+        if (recorder != null) recorder.stop();
+        talking = false;
+        micLevelAt = 0;
+    }
+
+    public boolean isMicrophoneTesting() { return testRecorder != null; }
+
+    /** 测试单独使用一个编码器和回调，与正常发言互斥；结束后仅由下一 tick 恢复发言。 */
     public boolean setMicrophoneTest(boolean enabled) {
-        if (enabled == microphoneTest) return enabled;
-        if (enabled && recorder == null) return false;
+        if (enabled == isMicrophoneTesting()) return enabled;
         if (enabled) {
-            microphoneTest = true;
-            recorder.discardPreroll();
-            refreshMicMeter();
-            if (talking) { talking = false; reportState(); }
-            recorder.start();
-        } else {
-            // Other microphone tools or a disconnect can stop the test as well.
-            if (captionMicActive) {
-                captionMicActive=false;
-                if(captionMicTest!=null)captionMicTest.finishInput();
+            if (!canCapture()) return false;
+            // 上一次校准的终态只供界面读取，勿让它结束新测试。
+            if (calibration != null && (calibration.stage() == MicrophoneCalibration.Stage.READY
+                    || calibration.stage() == MicrophoneCalibration.Stage.FAILED)) calibration = null;
+            recorder.stop();
+            talking = false;
+            try {
+                testRecorder = createCapture(microphone);
+                testRecorder.setVadThresholdDb("VOICE_ACTIVITY".equals(effectiveActivation())
+                        ? localSettings.activationThresholdDb() : 0);
+                testRecorder.setPrerollEnabled(captionMicActive || monitor != Monitor.NONE);
+                refreshMicMeter();
+                testRecorder.start();
+                if (testRecorder.isRecording()) return true;
+            } catch (RuntimeException | LinkageError failure) {
+                LOG.warn("启动麦克风测试失败", failure);
             }
-            monitor = Monitor.NONE;
-            monitorToken = 0;
-            if (recorder != null) recorder.stop();
-            microphoneTest = false;
-            localMonitor.clear();
-            if (monitorDecoder != null) { monitorDecoder.close(); monitorDecoder = null; }
-            if (audioEngine != null) audioEngine.remove(playerId);
-            var measurement = calibration;
-            if (measurement != null) measurement.fail();
-            refreshMicMeter();
-            micLevelAt = 0;
         }
-        return microphoneTest;
+        MicRecorder test = testRecorder;
+        testRecorder = null;
+        if (test != null) test.close();
+        if (captionMicActive) {
+            captionMicActive = false;
+            if (captionMicTest != null) captionMicTest.finishInput();
+        }
+        monitor = Monitor.NONE;
+        monitorToken = 0;
+        localMonitor.clear();
+        if (monitorDecoder != null) { monitorDecoder.close(); monitorDecoder = null; }
+        if (audioEngine != null) audioEngine.remove(playerId);
+        if (calibration != null) calibration.fail();
+        refreshMicMeter();
+        micLevelAt = 0;
+        return false;
     }
 
     public Monitor monitor() { return monitor; }
     public long echoRttMs() { return echoRttMs; }
     public boolean canUseServerMonitor() {
-        return loopbackSupported && !microphoneMuted && voiceClient != null && voiceClient.isConnected();
+        return loopbackSupported && canCapture() && voiceClient != null && voiceClient.isConnected();
     }
     public boolean startMonitor(Monitor mode) {
         setMicrophoneTest(false);
         calibration = null;
-        if (mode == Monitor.NONE || recorder == null || audioEngine == null || (mode == Monitor.SERVER && !canUseServerMonitor())) return false;
-        monitorDecoder = new LwjglOpusDecoder();
+        if (mode == Monitor.NONE || !canCapture() || audioEngine == null || (mode == Monitor.SERVER && !canUseServerMonitor())) return false;
+        try { monitorDecoder = new LwjglOpusDecoder(); }
+        catch (RuntimeException | LinkageError failure) { return false; }
         monitor = mode;
         monitorToken = System.nanoTime();
         echoRttMs = -1;
         monitorDeadline = clock.getAsLong() + 20_000;
-        recorder.setPrerollEnabled(true);
         return setMicrophoneTest(true);
     }
     public boolean startCalibration() {
         setMicrophoneTest(false);
-        if (recorder == null) return false;
+        if (!canCapture()) return false;
         calibration = new MicrophoneCalibration();
         monitorDeadline = clock.getAsLong() + 12_000;
         return setMicrophoneTest(true);
@@ -934,18 +993,12 @@ public class ClientManager {
     public boolean isHearingDisabled() { return hearingDisabled; }
     public void toggleMicrophoneMuted() {
         microphoneMuted = !microphoneMuted;
-        if (recorder != null) recorder.discardPreroll();
-        if (microphoneMuted) {
-            stopCaptionMicCapture();
-            if (monitor == Monitor.SERVER) setMicrophoneTest(false);
-            if (!microphoneTest && recorder != null) recorder.stop();
-            talking = false;
-        }
+        if (microphoneMuted) stopCapture();
     }
     public void toggleHearingDisabled() {
         hearingDisabled = !hearingDisabled;
         if (captions != null) captions.pause(hearingDisabled || localSettings.masterVolume() == 0);
-        if (hearingDisabled && audioEngine != null) audioEngine.clearSources();
+        if (hearingDisabled) clearPlayback();
     }
 
     private void serviceMicrophoneTools(long now) {
@@ -959,15 +1012,15 @@ public class ClientManager {
                 playMonitor(packet.opus());
             }
         });
-        if (!microphoneTest) return;
+        if (!isMicrophoneTesting()) return;
         var measurement = calibration;
-        if (((monitor != Monitor.NONE || measurement != null) && now >= monitorDeadline)
+        if (!canCapture() || !testRecorder.isRecording()
+                || ((monitor != Monitor.NONE || measurement != null) && now >= monitorDeadline)
                 || monitor == Monitor.SERVER && !canUseServerMonitor()
                 || measurement != null && (measurement.stage() == MicrophoneCalibration.Stage.READY || measurement.stage() == MicrophoneCalibration.Stage.FAILED)) {
             setMicrophoneTest(false);
             return;
         }
-        if (recorder != null && !recorder.isRecording()) recorder.start();
         if (monitor == Monitor.LOCAL) {
             byte[] opus;
             while ((opus = localMonitor.poll()) != null) playMonitor(opus);
@@ -990,8 +1043,9 @@ public class ClientManager {
     public Diagnostics diagnostics() {
         VoiceClient link = voiceClient;
         long now = System.currentTimeMillis();
-        return new Diagnostics(state, effectiveActivation(), microphoneTest, localSettings.masterVolume(), localSettings.microphoneVolume(),
-                localSettings.activationThresholdDb(), now - micLevelAt < 400 && recorder != null ? recorder.rawRmsDbfs() : -96,
+        MicRecorder capture = activeRecorder();
+        return new Diagnostics(state, effectiveActivation(), isMicrophoneTesting(), localSettings.masterVolume(), localSettings.microphoneVolume(),
+                localSettings.activationThresholdDb(), now - micLevelAt < 400 && capture != null ? capture.rawRmsDbfs() : -96,
                 now - micLevelAt < 400 ? micLevel : AudioUtil.PcmLevel.SILENT,
                 now - outputLevelAt < 400 ? outputLevel : AudioUtil.PcmLevel.SILENT,
                 audioSent.get(), link == null ? VoiceClient.AudioStats.EMPTY : link.audioStats(),
@@ -1004,10 +1058,7 @@ public class ClientManager {
     public void setLocalMuted(UUID speakerId, boolean muted) {
         localSettings.setMuted(speakerId, muted);
         if (captions != null) captions.mute(speakerId,muted || localSettings.playerVolume(speakerId) == 0);
-        if (muted) {
-            lastHeard.remove(speakerId);
-            if (audioEngine != null) audioEngine.remove(speakerId);
-        }
+        if (muted) removeSpeaker(speakerId);
         saveClientSettings();
     }
 
@@ -1015,13 +1066,12 @@ public class ClientManager {
         return localSettings.isMuted(speakerId);
     }
 
-    /** 上报自身语音状态到服务端。 */
-    private void reportState() {
-        long now = System.currentTimeMillis();
-        if (now - lastStateReport < STATE_REPORT_INTERVAL_MS) {
-            return;
-        }
-        lastStateReport = now;
+    /** v2 状态包无 talking 字段。每次连接同步一次，之后只发耳语边沿，松键也必须立即送达。 */
+    void updateWhisper() {
+        boolean down = !microphoneMuted && localSettings.microphoneVolume() > 0 && !isMicrophoneTesting() && env.isWhisperDown();
+        if (whisperReported && whispering == down) return;
+        whispering = down;
+        whisperReported = true;
         env.sendToServer(new PlayerStatePacket(playerId,
                 new PlayerVoiceState(false, false, whispering, null)));
     }
@@ -1082,8 +1132,11 @@ public class ClientManager {
             // 兼容老服务端离组时回传剩余成员群组（不包含自己）。
             VoiceGroup group = packet.group();
             VoiceGroup next = group != null && group.members().contains(playerId) ? group : null;
-            if (recorder != null && !java.util.Objects.equals(currentGroup == null ? null : currentGroup.id(), next == null ? null : next.id()))
-                recorder.discardPreroll();
+            if (recorder != null && !java.util.Objects.equals(currentGroup == null ? null : currentGroup.id(), next == null ? null : next.id())) {
+                // 退组/换组时连设备缓冲一起切断，避免旧组发言在下一帧变成附近语音。
+                recorder.stop();
+                talking = false;
+            }
             currentGroup = next;
         }
         latestGroupUpdate = packet;
@@ -1108,14 +1161,7 @@ public class ClientManager {
      * @param limit 最多返回几个
      */
     public List<UUID> activeSpeakers(int limit) {
-        long now = System.currentTimeMillis();
-        List<UUID> out = new java.util.ArrayList<>(limit);
-        lastHeard.forEach((id, ts) -> {
-            if (now - ts <= SPEAKING_TIMEOUT_MS && out.size() < limit) {
-                out.add(id);
-            }
-        });
-        return out;
+        return speakerDecoders.activeSpeakers(clock.getAsLong(), limit);
     }
 
     /**
@@ -1221,6 +1267,6 @@ public class ClientManager {
     }
 
     private static String clientVersion() {
-        return "0.1.0";
+        return com.xiaozhi.voice.protocol.Protocol.modVersion();
     }
 }

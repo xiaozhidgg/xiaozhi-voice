@@ -95,6 +95,27 @@ class GroupServiceTest {
     }
 
     @Test
+    void disablingGroupsPreservesMembershipUntilExplicitLeave() {
+        VoiceGroup group = create(owner, "小队", "", true);
+        send(member, GroupPacket.join(group.id(), ""));
+        enabled = false;
+        send(outsider, GroupPacket.join(group.id(), ""));
+        assertTrue(replies.get(outsider).isError());
+        assertNull(states.get(outsider).groupId());
+        service.syncClient(owner);
+        assertEquals(group.id(), replies.get(owner).group().id());
+        send(owner, GroupPacket.leave());
+        assertFalse(replies.get(owner).isError());
+        assertNull(replies.get(owner).group());
+        assertNull(states.get(owner).groupId());
+        assertEquals(member, replies.get(member).group().owner());
+        assertEquals(group.id(), states.get(member).groupId());
+        send(member, GroupPacket.leave());
+        assertFalse(replies.get(member).isError());
+        assertNull(states.get(member).groupId());
+    }
+
+    @Test
     void disabledGroupsReturnAnErrorWithoutMutatingState() {
         enabled = false;
         send(owner, GroupPacket.list());

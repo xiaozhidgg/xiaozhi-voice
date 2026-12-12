@@ -22,6 +22,9 @@ dependencies {
     testImplementation "org.lwjgl:lwjgl:${lwjglVersion}"
     testImplementation "org.lwjgl:lwjgl-opus:${lwjglVersion}"
     testImplementation "org.lwjgl:lwjgl-openal:${lwjglVersion}"
+    def os = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+    def alPlatform = os.startsWith('windows') ? 'windows' : os.startsWith('mac') ? 'macos' : 'linux'
+    testRuntimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-${alPlatform}"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-windows"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
     testRuntimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-macos"
@@ -35,7 +38,8 @@ dependencies {
 
 test {
     useJUnitPlatform()
-    // CI 无音频设备：涉及设备/OpenAL 上下文的测试用 assumption 自动跳过
+    // OpenAL Soft 的空输出后端：真实执行队列与格式切换，无需声音设备。
+    environment 'ALSOFT_DRIVERS', 'null'
     systemProperty 'java.awt.headless', 'true'
     testLogging {
         events 'passed', 'skipped', 'failed'

@@ -1,15 +1,20 @@
 package com.xiaozhi.voice.client.caption;
 
+import com.xiaozhi.voice.audio.AudioFormat;
 import com.xiaozhi.voice.audio.api.OpusDecoder;
 import com.xiaozhi.voice.audio.opus.LwjglOpusDecoder;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /** All decoding, resampling and socket I/O is isolated from the game and voice paths. */
 public final class LiveCaptions implements AutoCloseable {
     private static final int MAX_STREAMS=3, MAX_FRAMES=12;
     private static final long MS=1_000_000, IDLE=900*MS, STALE=350*MS, GAP=40*MS;
+    private static final long HANDSHAKE=1700*MS, FRAME=AudioFormat.FRAME_MILLIS*MS;
+    // One handshake of compressed audio plus the normal jitter queue (97 frames per speaker).
+    private static final int OPENING_FRAMES=MAX_FRAMES+(int)(HANDSHAKE/FRAME);
     private record Feed(UUID speaker, CaptionSettings.Channel type, byte[] opus, long time) {}
     private record Response(Stream stream,XfyunRtasr.Event event) {}
     public record Line(UUID speaker, CaptionSettings.Channel channel, String text, boolean finalText, long expiresAt) { }
@@ -23,6 +28,7 @@ public final class LiveCaptions implements AutoCloseable {
     private final String app, key;
     private final XfyunRtasr.Open transport;
     private final Supplier<OpusDecoder> decoderFactory;
+    private final LongSupplier nanoTime;
     private final ArrayBlockingQueue<Feed> inbox=new ArrayBlockingQueue<>(64);
     private final ArrayBlockingQueue<Response> events=new ArrayBlockingQueue<>(96);
     private final Set<UUID> muted=ConcurrentHashMap.newKeySet();
@@ -44,13 +50,17 @@ public final class LiveCaptions implements AutoCloseable {
 
     public LiveCaptions(String app,String key){this(app,key,XfyunRtasr.transport(),LwjglOpusDecoder::new);}
     LiveCaptions(String app,String key,XfyunRtasr.Open transport,Supplier<OpusDecoder> decoderFactory) {
+        this(app,key,transport,decoderFactory,System::nanoTime);
+    }
+    LiveCaptions(String app,String key,XfyunRtasr.Open transport,Supplier<OpusDecoder> decoderFactory,LongSupplier nanoTime) {
+        this.nanoTime=nanoTime;
         this.app=app;this.key=key;this.transport=transport;this.decoderFactory=decoderFactory;
         worker=Executors.newSingleThreadScheduledExecutor(r->{var thread=new Thread(r,"xiaozhi-live-captions");thread.setDaemon(true);return thread;});
         worker.scheduleAtFixedRate(this::tick,0,5,TimeUnit.MILLISECONDS);
     }
     public List<Line> lines(){return paused||closed?List.of():rendered.stream().filter(l->!muted.contains(l.speaker())).toList();}
-    public List<Line> historyLines() { return closed ? List.of() : history.view(System.nanoTime()); }
-    public void configureHistory(CaptionSettings.History value) { history.configure(value, System.nanoTime()); }
+    public List<Line> historyLines() { return closed ? List.of() : history.view(nanoTime.getAsLong()); }
+    public void configureHistory(CaptionSettings.History value) { history.configure(value, nanoTime.getAsLong()); }
     public void clearHistory() { history.clear(); }
     public Status status(){return paused?Status.PAUSED:status;}
     public Diagnostics diagnostics(){return diagnostics;}
@@ -64,7 +74,7 @@ public final class LiveCaptions implements AutoCloseable {
     public void audio(UUID speaker,CaptionSettings.Channel channel,byte[] opus) {
         if(closed||paused||inputFinished||muted.contains(speaker)||opus.length==0||opus.length>1275)return;
         inputFrames.incrementAndGet();
-        var frame=new Feed(speaker,channel,opus,System.nanoTime()); // UDP packet data is immutable after decoding.
+        var frame=new Feed(speaker,channel,opus,nanoTime.getAsLong()); // UDP packet data is immutable after decoding.
         if(!inbox.offer(frame)){
             if(inbox.poll()!=null)inboxDrops.incrementAndGet();
             if(!inbox.offer(frame))inboxDrops.incrementAndGet();
@@ -92,7 +102,7 @@ public final class LiveCaptions implements AutoCloseable {
 
     private void tick(){
         if(closed)return;
-        long now=System.nanoTime();
+        long now=nanoTime.getAsLong();
         if(paused){clear();publishDiagnostics(now);return;}
         try {
             for(var s:List.copyOf(active.values())) if(muted.contains(s.id)) retire(s,true);
@@ -113,7 +123,8 @@ public final class LiveCaptions implements AutoCloseable {
                 }
                 if(s!=null){
                     s.last=feed.time();
-                    if(s.frames.size()>=MAX_FRAMES){s.frames.removeFirst();droppedFrames++;}
+                    int limit=s.startupLag>0?OPENING_FRAMES:MAX_FRAMES;
+                    if(s.frames.size()>=limit){s.frames.removeFirst();droppedFrames++;}
                     s.frames.addLast(feed);
                 }else droppedFrames++;
             }
@@ -132,7 +143,12 @@ public final class LiveCaptions implements AutoCloseable {
         Stream s=response.stream(); var e=response.event();
         if(s.closed||muted.contains(s.id)||paused)return;
         switch(e.kind()){
-            case STARTED -> {s.started=true;consecutiveFailures=0;failure="";handshakeMs=(now-s.created)/MS;}
+            case STARTED -> {
+                if(s.started)return;
+                if(now-s.created>HANDSHAKE){retire(s,true);backoff(now,"handshake_timeout");return;}
+                s.started=true;consecutiveFailures=0;failure="";handshakeMs=(now-s.created)/MS;
+                s.startupLag=s.frames.isEmpty()?0:Math.min(HANDSHAKE,Math.max(0,now-s.frames.peekFirst().time()));
+            }
             case CLOSED -> { if(s.finished==0)backoff(now,"connection_closed");retire(s,false); }
             case ERROR -> {
                 String code=e.text();
@@ -155,18 +171,22 @@ public final class LiveCaptions implements AutoCloseable {
     }
     private void service(Stream s,long now){
         if(paused||closed||muted.contains(s.id)){retire(s,true);return;}
-        if(!s.started){ if(now-s.created>1700*MS){retire(s,true);backoff(now,"handshake_timeout");}return; }
+        if(!s.started){ if(now-s.created>HANDSHAKE){retire(s,true);backoff(now,"handshake_timeout");}return; }
         if(s.sending!=null){
             if(!s.sending.isDone()) {if(now-s.sent>1500*MS){retire(s,true);backoff(now,"upload_timeout");}return;}
             if(s.sending.isCompletedExceptionally()){retire(s,true);backoff(now,"upload_failed");return;}
             s.sending=null;
         }
-        // Keep the live edge, never send a catch-up burst. Allow a slightly longer initial WebSocket queue.
-        long bound=s.sent==0?1000*MS:STALE;
+        // Retain the measured startup delay for the entire backlog, not just the first chunk.
+        // It can only shrink: later upload stalls still hit the normal stale-frame cutoff.
+        long bound=STALE+s.startupLag;
         while(!s.frames.isEmpty()&&now-s.frames.peekFirst().time()>bound){s.frames.removeFirst();droppedFrames++;}
+        if(s.frames.isEmpty())s.startupLag=0;
         boolean ending=inputFinished || now-s.last>=IDLE;
         if(s.sent!=0 && (now<s.nextSend || now-s.sent<36*MS))return;
-        if(s.frames.size()>=2 || ending&&!s.frames.isEmpty()){
+        // Pad an unmatched 20 ms tail before it reaches the stale-frame cutoff.
+        if(s.frames.size()>=2 || !s.frames.isEmpty() && (ending || now-s.last>=100*MS)){
+            s.startupLag=Math.min(s.startupLag,Math.max(0,now-s.frames.peekFirst().time()));
             byte[] chunk=new byte[1280];
             s.pcm.convert(s.decoder.decode(s.frames.removeFirst().opus()),chunk,0);
             if(!s.frames.isEmpty())s.pcm.convert(s.decoder.decode(s.frames.removeFirst().opus()),chunk,640);
@@ -197,6 +217,7 @@ public final class LiveCaptions implements AutoCloseable {
         OpusDecoder decoder; XfyunRtasr.Channel link; CompletableFuture<?> sending;
         boolean started,closed,finalized,firstText; int segment=-1;
         final long created; long last,sent,nextSend,finished,firstAudio;
+        long startupLag=HANDSHAKE;
         Stream(Feed first,long time){id=first.speaker();type=first.type();created=time;decoder=decoderFactory.get();}
         void releaseDecoder(){ if(decoder!=null){decoder.close();decoder=null;} }
         void closeLocal(){closed=true;frames.clear();releaseDecoder();}

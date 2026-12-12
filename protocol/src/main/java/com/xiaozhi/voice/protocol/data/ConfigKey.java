@@ -1,5 +1,7 @@
 package com.xiaozhi.voice.protocol.data;
 
+import com.xiaozhi.voice.protocol.Protocol;
+
 import java.util.List;
 
 /**
@@ -47,7 +49,7 @@ public enum ConfigKey {
 
     BROADCAST_RANGE("broadcast_range", "广播范围", ValueKind.DOUBLE, ApplyMode.LIVE,
             -1.0D, -1.0D, 512.0D, null,
-            "服务端转发音频的距离上限。小于 0 表示跟随最大语音距离"),
+            "附近语音和耳语的转发上限。负数跟随最大语音距离，群组使用独立距离"),
 
     CODEC("codec", "编码模式", ValueKind.ENUM, ApplyMode.PUSH,
             "VOIP", 0, 0, List.of("VOIP", "AUDIO"),
@@ -63,23 +65,23 @@ public enum ConfigKey {
             "PUSH_TO_TALK 按住键才发送；VOICE_ACTIVITY 检测到人声自动发送（免按键）"),
 
     MTU_SIZE("mtu_size", "MTU", ValueKind.INT, ApplyMode.PUSH,
-            1275, 256, 1400, null,
-            "单个音频包最大字节数。网络差时调小可减少丢包"),
+            Protocol.DEFAULT_MTU, 256, Protocol.DEFAULT_MTU, null,
+            "单帧 Opus 音频载荷上限（256~1275 字节），不含协议与加密头"),
 
-    ENABLE_GROUPS("enable_groups", "允许群组", ValueKind.BOOLEAN, ApplyMode.LIVE,
+    ENABLE_GROUPS("enable_groups", "允许群组", ValueKind.BOOLEAN, ApplyMode.PUSH,
             true, 0, 0, null,
-            "是否允许玩家创建和加入语音群组"),
+            "关闭后暂停群组语音，保留成员关系，仍可主动退出"),
 
     MAX_GROUP_SIZE("max_group_size", "群组人数上限", ValueKind.INT, ApplyMode.LIVE,
             16, 2, 128, null,
             "单个语音群组的最大成员数"),
 
-    ALLOW_RECORDING("allow_recording", "允许录音", ValueKind.BOOLEAN, ApplyMode.PUSH,
-            true, 0, 0, null,
-            "是否允许客户端录语音"),
+    ALLOW_RECORDING("allow_recording", "允许录音（预留）", ValueKind.BOOLEAN, ApplyMode.PUSH,
+            false, 0, 0, null,
+            "预留兼容字段。当前无录音功能，此项不影响通话，也不会开启音频上传"),
 
-    KEEP_ALIVE("keep_alive", "保活间隔", ValueKind.INT, ApplyMode.LIVE,
-            1000, 200, 10000, null,
+    KEEP_ALIVE("keep_alive", "保活间隔", ValueKind.INT, ApplyMode.PUSH,
+            Protocol.DEFAULT_KEEP_ALIVE, 200, 10000, null,
             "UDP 保活包发送间隔（毫秒）。超过 3 倍未收到即判定超时"),
 
     SPECTATOR_INTERACTION("spectator_interaction", "观战者可通话", ValueKind.BOOLEAN, ApplyMode.LIVE,
@@ -88,7 +90,7 @@ public enum ConfigKey {
 
     FORCE_VOICE_CHAT("force_voice_chat", "强制客户端", ValueKind.BOOLEAN, ApplyMode.LIVE,
             false, 0, 0, null,
-            "开启后未安装客户端 mod 的玩家无法进服"),
+            "开启后要求玩家在 15 秒内完成兼容的语音握手；不要求 UDP 连通，本地房主除外"),
 
     ALLOW_PINGS("allow_pings", "允许标记", ValueKind.BOOLEAN, ApplyMode.LIVE,
             true, 0, 0, null,
@@ -180,7 +182,7 @@ public enum ConfigKey {
             }
             case INT -> {
                 int v;
-                if (value instanceof Number n) {
+                if (value instanceof Number n && n.doubleValue() == n.intValue()) {
                     v = n.intValue();
                 } else {
                     throw new IllegalArgumentException(displayName + " 应为整数");

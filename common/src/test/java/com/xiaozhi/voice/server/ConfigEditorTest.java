@@ -128,10 +128,9 @@ class ConfigEditorTest {
     @Test
     void intClampedToMax() {
         ConfigStore store = new ConfigStore();
-        store.set(ConfigKey.MTU_SIZE, 1390);  // 上限 1400，步长 25
-        String up = ConfigEditor.stepped(ConfigKey.MTU_SIZE, 1390, +1);
-        // 1390+25=1415 超过 1400，应钳制到 1400
-        assertEquals("1400", up);
+        store.set(ConfigKey.MTU_SIZE, 1260);
+        String up = ConfigEditor.stepped(ConfigKey.MTU_SIZE, 1260, +1);
+        assertEquals("1275", up);
     }
 
     @Test

@@ -76,6 +76,11 @@ public class Authenticator {
         return active.get(playerId);
     }
 
+    /** 旧会话超时只释放本次密钥，不能撤销重连时刚签发或认证的密钥。 */
+    void expireSession(UUID playerId, byte[] key) {
+        active.remove(playerId, key);
+    }
+
     /** 玩家离开时清理其全部密钥。 */
     public void revoke(UUID playerId) {
         pending.remove(playerId);

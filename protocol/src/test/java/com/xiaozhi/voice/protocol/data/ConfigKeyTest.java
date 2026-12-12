@@ -61,6 +61,15 @@ class ConfigKeyTest {
     }
 
     @Test
+    void mtuMatchesOpusPayloadLimitAndRejectsTruncation() {
+        assertEquals(256, ConfigKey.MTU_SIZE.validate(256));
+        assertEquals(1275, ConfigKey.MTU_SIZE.validate(1275));
+        for (Number invalid : new Number[]{255, 1276, 1400, 256.5, 4294967552L}) {
+            assertThrows(IllegalArgumentException.class, () -> ConfigKey.MTU_SIZE.validate(invalid));
+        }
+    }
+
+    @Test
     void negativeBroadcastRangeAllowed() {
         // broadcast_range 的语义是"小于 0 表示跟随最大距离"，必须允许负数
         assertEquals(-1.0, ConfigKey.BROADCAST_RANGE.validate(-1.0));

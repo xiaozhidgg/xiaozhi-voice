@@ -3,6 +3,10 @@ package com.xiaozhi.voice.audio.opus;
 import com.xiaozhi.voice.audio.AudioFormat;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.util.opus.Opus;
+
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +32,7 @@ class OpusRoundTripTest {
             LwjglOpusDecoder dec = new LwjglOpusDecoder();
             dec.close();
             nativesAvailable = true;
-        } catch (Throwable t) {
+        } catch (LinkageError t) {
             nativesAvailable = false;
         }
     }
@@ -106,6 +110,47 @@ class OpusRoundTripTest {
             byte[] out = dec.decode(garbage);
             assertEquals(AudioFormat.FRAME_BYTES, out.length,
                     "非法包也应返回固定长度，避免调用方越界");
+        }
+    }
+
+    @Test
+    void hotSwitchAppliesNativeModeAndLimitsEncodedPayload() throws ReflectiveOperationException {
+        assumeTrue(nativesAvailable, "LWJGL Opus native 不可用");
+        var handle = LwjglOpusEncoder.class.getDeclaredField("handle");
+        handle.setAccessible(true);
+        byte[] pcm = new byte[AudioFormat.FRAME_BYTES];
+        new Random(23).nextBytes(pcm);
+        try (var enc = new LwjglOpusEncoder(256_000, 10, Opus.OPUS_SIGNAL_VOICE);
+             var stack = MemoryStack.stackPush()) {
+            long state = handle.getLong(enc);
+            var application = stack.mallocInt(1);
+            for (String mode : new String[]{"VOIP", "AUDIO", "VOIP"}) {
+                enc.configure(mode, 256);
+                assertEquals(Opus.OPUS_OK, Opus.opus_encoder_ctl(state, Opus.OPUS_GET_APPLICATION(application)));
+                assertEquals(mode.equals("VOIP") ? Opus.OPUS_APPLICATION_VOIP : Opus.OPUS_APPLICATION_AUDIO,
+                        application.get(0));
+                byte[] packet = enc.encode(pcm);
+                assertTrue(packet.length > 0 && packet.length <= 256);
+                try (var decoder = new LwjglOpusDecoder()) {
+                    assertTrue(rms(decoder.decode(packet)) > 0, "限制长度仍应生成有效 Opus 帧");
+                }
+                enc.configure(mode, 1400);
+                int size = enc.encode(pcm).length;
+                assertTrue(size > 256 && size <= 1275, "放宽 MTU 后应能输出更长的帧");
+            }
+        }
+    }
+
+    @Test
+    void resetClearsPreviousSessionLookahead() {
+        assumeTrue(nativesAvailable, "LWJGL Opus native 不可用");
+        try (var enc = new LwjglOpusEncoder(); var fresh = new LwjglOpusEncoder()) {
+            enc.configure("VOIP", 256);
+            fresh.configure("VOIP", 256);
+            enc.encode(sineWave(AudioFormat.FRAME_BYTES));
+            enc.reset();
+            byte[] silence = new byte[AudioFormat.FRAME_BYTES];
+            assertArrayEquals(fresh.encode(silence), enc.encode(silence));
         }
     }
 

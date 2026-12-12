@@ -136,7 +136,11 @@ private static void drawHud(net.minecraft.client.gui.GuiGraphics gui) {
 
     @Override
     public void sendToServer(McPacket packet) {
-        NeoNetworking.sendToServer(packet);
+        var connection = Minecraft.getInstance().getConnection();
+        if (connection != null && (connection.getConnection().isMemoryConnection()
+                || connection.hasChannel(NeoVoicePayload.TYPE))) {
+            NeoNetworking.sendToServer(packet);
+        }
     }
 
     @Override

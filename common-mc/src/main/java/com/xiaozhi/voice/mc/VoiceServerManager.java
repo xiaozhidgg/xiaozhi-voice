@@ -24,6 +24,7 @@ import com.xiaozhi.voice.server.GroupService;
 import com.xiaozhi.voice.server.PlayerSource;
 import com.xiaozhi.voice.server.PlayerStateManager;
 import com.xiaozhi.voice.server.PlayerView;
+import com.xiaozhi.voice.server.VoiceHandshake;
 import com.xiaozhi.voice.server.VoiceServer;
 import net.minecraft.server.level.ServerPlayer;
 import io.netty.channel.local.LocalAddress;
@@ -75,6 +76,7 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     private final Authenticator authenticator = new Authenticator();
     private final PlayerStateManager states = new PlayerStateManager();
     private final Map<UUID, ServerPlayer> online = new HashMap<>();
+    private final Map<UUID, VoiceHandshake> handshakes = new HashMap<>();
     private final Set<UUID> inviteCapable = new HashSet<>();
     private final Set<UUID> rangeCapable = new HashSet<>();
     private GroupManager groupManager;
@@ -87,6 +89,7 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     private VoiceServer voiceServer;
     private Path configPath;
     private volatile boolean running;
+    private boolean enforcingHandshake;
 
     public VoiceServerManager(McPacketSender sender, PlayerSource players) {
         this.sender = sender;
@@ -126,7 +129,9 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     /** 服务端关闭时调用。 */
     public void stop() {
         running = false;
+        enforcingHandshake = false;
         online.clear();
+        handshakes.clear();
         inviteCapable.clear();
         rangeCapable.clear();
         if (voiceServer != null) {
@@ -140,6 +145,20 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
             return;
         }
         voiceServer.tick();
+        boolean required = config.getBoolean(ConfigKey.FORCE_VOICE_CHAT);
+        if (!required && !enforcingHandshake) return;
+        enforcingHandshake = required;
+        // disconnect 可能同步触发离线事件，先完成遍历再断开。
+        var expired = handshakes.entrySet().stream()
+                .filter(entry -> entry.getValue().tick(required))
+                .map(Map.Entry::getKey).toList();
+        for (UUID id : expired) {
+            ServerPlayer player = online.get(id);
+            if (player != null && player.connection != null && !isLocalOwner(player)) {
+                player.connection.disconnect(Component.literal(
+                        "此服务器要求安装兼容的小志语音客户端（协议 v" + Protocol.VERSION + "），请安装或更新后重新连接。"));
+            }
+        }
     }
 
     public boolean isRunning() {
@@ -150,12 +169,16 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
 
     public void onPlayerJoin(ServerPlayer player) {
         online.put(player.getUUID(), player);
+        handshakes.put(player.getUUID(), new VoiceHandshake());
         states.register(player.getUUID());
         // 客户端装了 mod 就会主动发 Hello，这里不主动推
     }
 
     public void onPlayerLeave(ServerPlayer player) {
+        ServerPlayer current = online.get(player.getUUID());
+        if (current != null && current.connection != player.connection) return;
         online.remove(player.getUUID());
+        handshakes.remove(player.getUUID());
         inviteCapable.remove(player.getUUID());
         rangeCapable.remove(player.getUUID());
         states.unregister(player.getUUID());
@@ -204,7 +227,10 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
 
     /** Allow only the local host of an integrated server in addition to the original OP policy. */
     private static boolean canEditVoiceConfig(ServerPlayer player) {
-        if (player.hasPermissions(2)) return true;
+        return player.hasPermissions(2) || isLocalOwner(player);
+    }
+
+    private static boolean isLocalOwner(ServerPlayer player) {
         var server = player.getServer();
         return server != null && !server.isDedicatedServer() && player.connection != null
                 && player.connection.getRemoteAddress() instanceof LocalAddress
@@ -212,7 +238,10 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
     }
 
     private void handleHello(ServerPlayer player, HelloPacket hello) {
-        if (hello.protocolVersion() != Protocol.VERSION) {
+        UUID id = player.getUUID();
+        VoiceHandshake handshake = handshakes.get(id);
+        if (handshake == null || online.get(id).connection != player.connection) return;
+        if (!handshake.acceptHello(hello.protocolVersion())) {
             sender.sendToPlayer(player, ErrorPacket.versionMismatch(
                     Protocol.VERSION, hello.protocolVersion()));
             return;
@@ -298,9 +327,11 @@ public class VoiceServerManager implements VoiceCommand.ServerContext {
      */
     @Override
     public void pushConfigToAll() {
-        ConfigSnapshot snapshot = snapshot();
-        sender.sendToAll(new ConfigPacket(snapshot));
-        LOG.info("已推送配置快照给所有在线客户端");
+        ConfigPacket packet = new ConfigPacket(snapshot());
+        handshakes.forEach((id, handshake) -> {
+            if (handshake.compatible()) sender.sendToPlayerById(id, packet);
+        });
+        LOG.info("已推送配置快照给已完成语音握手的客户端");
     }
 
     @Override

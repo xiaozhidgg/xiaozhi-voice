@@ -32,6 +32,27 @@ public final class Protocol {
     /** 音频包最大字节数（MTU）。 */
     public static final int DEFAULT_MTU = 1275;
 
+    /** 模组版本仅用于展示和诊断，协议协商始终用 VERSION。 */
+    public static String modVersion() {
+        return BuildVersion.VALUE;
+    }
+
+    private static final class BuildVersion {
+        private static final String VALUE = read();
+
+        private static String read() {
+            try (var stream = Protocol.class.getResourceAsStream("/xiaozhi-voice-version.txt")) {
+                if (stream != null) {
+                    String value = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+                    if (!value.isEmpty() && !value.startsWith("$")) return value;
+                }
+            } catch (java.io.IOException ignored) {
+                // IDE 直接运行时可能没有经过 Gradle 的资源处理。
+            }
+            return "dev";
+        }
+    }
+
     private Protocol() {
     }
 }

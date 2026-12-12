@@ -1,5 +1,7 @@
 package com.xiaozhi.voice.server;
 
+import com.xiaozhi.voice.protocol.Protocol;
+
 import java.net.SocketAddress;
 import java.util.UUID;
 
@@ -17,6 +19,9 @@ public class ServerSession {
     private final byte[] key;
 
     private volatile long lastPacketTime;
+    // 以下两个字段只由服务端 tick 更新。
+    private int keepAlive;
+    private long graceUntil;
     /** 发送序号，单调递增，用于派生加密 IV。 */
     private long sendSequence;
 
@@ -24,10 +29,25 @@ public class ServerSession {
     private int highestReceivedSequence = -1;
 
     public ServerSession(UUID playerId, SocketAddress address, byte[] key) {
+        this(playerId, address, key, Protocol.DEFAULT_KEEP_ALIVE, System.currentTimeMillis());
+    }
+
+    ServerSession(UUID playerId, SocketAddress address, byte[] key, int keepAlive, long now) {
+        this.keepAlive = keepAlive;
         this.playerId = playerId;
         this.address = address;
         this.key = key;
-        this.lastPacketTime = System.currentTimeMillis();
+        this.lastPacketTime = now;
+    }
+
+    /** 缩短间隔时为在途配置留出至少一个旧周期；不重写最后收包时间，也不影响新会话。 */
+    boolean timedOut(long now, int interval) {
+        long timeout = 3L * interval;
+        if (interval < keepAlive) {
+            graceUntil = Math.max(graceUntil, now + Math.max(keepAlive, timeout));
+        }
+        keepAlive = interval;
+        return now > graceUntil && now - lastPacketTime > timeout;
     }
 
     public UUID playerId() {

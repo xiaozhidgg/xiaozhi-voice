@@ -152,7 +152,9 @@ public class ConfigStore {
         String content = Files.readString(path, StandardCharsets.UTF_8);
         Toml.Result result = Toml.parse(content);
 
-        resetToDefaults();
+        // 在临时表里处理缺省值，避免 UDP 线程在重载期间读到短暂开启的群组开关。
+        Map<ConfigKey, Object> next = new EnumMap<>(ConfigKey.class);
+        for (ConfigKey key : ConfigKey.values()) next.put(key, key.defaultValue());
         int applied = 0;
         for (Map.Entry<String, Object> e : result.values().entrySet()) {
             ConfigKey key = ConfigKey.byKey(e.getKey());
@@ -161,7 +163,7 @@ public class ConfigStore {
                 continue;
             }
             try {
-                values.put(key, key.validate(coerce(e.getValue(), key.kind())));
+                next.put(key, key.validate(coerce(e.getValue(), key.kind())));
                 applied++;
             } catch (RuntimeException ex) {
                 LOG.warning("配置项 " + e.getKey() + " 值非法（" + e.getValue()
@@ -172,7 +174,8 @@ public class ConfigStore {
                 + (result.skippedLines() > 0 ? "，跳过 " + result.skippedLines() + " 行" : ""));
 
         // 回写一次，把新增的配置项补进文件，方便用户看到全部可选项
-        save();
+        writeSnapshot(path, next);
+        values.putAll(next);
         return result.skippedLines();
     }
 
@@ -183,8 +186,7 @@ public class ConfigStore {
     private static Object coerce(Object raw, ValueKind kind) {
         return switch (kind) {
             case DOUBLE -> raw instanceof Number n ? n.doubleValue() : raw;
-            case INT -> raw instanceof Number n ? n.intValue()
-                    : raw instanceof String s ? Integer.parseInt(s.trim()) : raw;
+            case INT -> raw instanceof String s ? Integer.parseInt(s.trim()) : raw;
             case BOOLEAN -> raw instanceof Boolean b ? b
                     : raw instanceof String s ? Boolean.parseBoolean(s.trim()) : raw;
             case STRING, ENUM -> String.valueOf(raw);

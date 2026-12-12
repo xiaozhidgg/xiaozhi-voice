@@ -8,7 +8,6 @@ import com.xiaozhi.voice.mc.McPlayerSource;
 import com.xiaozhi.voice.protocol.McCodec;
 import com.xiaozhi.voice.protocol.McPacket;
 import com.xiaozhi.voice.protocol.ProtocolException;
-import com.xiaozhi.voice.protocol.packet.HelloPacket;
 import com.xiaozhi.voice.server.PlayerView;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -70,7 +69,7 @@ public final class FabricClient implements ClientEnvironment {
             manager = new ClientManager(environment, client.player.getUUID());
             manager.initialize();
             // 主动握手
-            environment.sendToServer(HelloPacket.create(clientVersion()));
+            manager.sendHello();
             LOG.info("已进入服务器，开始语音握手");
         });
 
@@ -249,10 +248,6 @@ public final class FabricClient implements ClientEnvironment {
                     Component.literal("[小志语音] " + message)
                             .withStyle(net.minecraft.ChatFormatting.RED), false);
         }
-    }
-
-    private static String clientVersion() {
-        return "0.1.0";
     }
 
     /**

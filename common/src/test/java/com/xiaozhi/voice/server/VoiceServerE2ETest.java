@@ -203,6 +203,82 @@ class VoiceServerE2ETest {
     }
 
     @Test
+    void disabledGroupsNeverFallBackToProximity() throws IOException {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        players.add(a, 0, 64, 0);
+        players.add(b, 2, 64, 0);
+        assertTrue(authenticate(clientA, a).success());
+        assertTrue(authenticate(clientB, b).success());
+        states.setGroup(a, "team");
+        states.setGroup(b, "team");
+        sendMic(clientA, a, 1, new byte[]{1}, false, true);
+        assertTrue(receiveSound(clientB, b).fromGroup());
+
+        config.set(ConfigKey.ENABLE_GROUPS, false);
+        sendMic(clientA, a, 2, new byte[]{2}, false, true);
+        sendMic(clientA, a, 3, new byte[]{3}, false, false);
+        assertNoAudio(); // 同组也暂停，不能只信任客户端标志。
+        states.setGroup(b, null);
+        sendMic(clientA, a, 4, new byte[]{4}, false, false);
+        assertNoAudio(); // 附近非成员不能收到组内语音。
+        states.setGroup(a, null);
+        sendMic(clientA, a, 5, new byte[]{5}, false, true);
+        assertNoAudio(); // 退组前在途的群组音频。
+        sendMic(clientA, a, 6, new byte[]{6}, false, false);
+        assertEquals(6, receiveSound(clientB, b).sequence());
+    }
+
+    @Test
+    void broadcastCapClampsNearbyAndWhisperButNotGroupRange() throws IOException {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        players.add(a, 0, 64, 0);
+        players.add(b, 10, 64, 0);
+        assertTrue(authenticate(clientA, a).success());
+        assertTrue(authenticate(clientB, b).success());
+        config.set(ConfigKey.BROADCAST_RANGE, 9.0);
+        sendMic(clientA, a, 1, new byte[]{1}, false, false);
+        sendMic(clientA, a, 2, new byte[]{2}, true, false);
+        assertNoAudio();
+        config.set(ConfigKey.BROADCAST_RANGE, 10.0);
+        sendMic(clientA, a, 3, new byte[]{3}, true, false);
+        assertEquals(10F, receiveSound(clientB, b).maxDistance());
+        config.set(ConfigKey.BROADCAST_RANGE, 100.0);
+        sendMic(clientA, a, 4, new byte[]{4}, false, false);
+        assertEquals(48F, receiveSound(clientB, b).maxDistance());
+        config.set(ConfigKey.BROADCAST_RANGE, 0.0);
+        states.setGroup(a, "team");
+        states.setGroup(b, "team");
+        sendMic(clientA, a, 5, new byte[]{5}, false, true);
+        assertTrue(receiveSound(clientB, b).fromGroup());
+    }
+
+    @Test
+    void mtuLimitsOpusPayloadWithoutMutingNormalVoiceWhenRecordingOff() throws IOException {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        players.add(a, 0, 64, 0);
+        players.add(b, 2, 64, 0);
+        assertTrue(authenticate(clientA, a).success());
+        assertTrue(authenticate(clientB, b).success());
+        config.set(ConfigKey.MTU_SIZE, 256);
+        config.set(ConfigKey.ALLOW_RECORDING, false);
+        sendMic(clientA, a, 1, new byte[257], false, false);
+        sendMic(clientA, a, 2, new byte[0], false, false);
+        assertNoAudio();
+        sendMic(clientA, a, 3, new byte[256], false, false);
+        assertEquals(256, receiveSound(clientB, b).opusData().length);
+    }
+
+    private void assertNoAudio() throws IOException {
+        clientB.setSoTimeout(250);
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(java.net.SocketTimeoutException.class,
+                    () -> clientB.receive(new DatagramPacket(new byte[4096], 4096)));
+        } finally {
+            clientB.setSoTimeout(2000);
+        }
+    }
+
+    @Test
     void audioNotForwardedBeyondMaxDistance() throws Exception {
         UUID idA = UUID.randomUUID();
         UUID idB = UUID.randomUUID();

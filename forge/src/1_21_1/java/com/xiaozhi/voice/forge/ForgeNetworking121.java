@@ -35,12 +35,12 @@ public final class ForgeNetworking121 {
 
     private static final Logger LOG = LoggerFactory.getLogger("xiaozhi-voice");
 
-    /** 协议版本号。 */
-    private static final int PROTOCOL_VERSION = 1;
+    /** 加载器通道版本，独立于 Hello 使用的语音协议 v2。 */
+    private static final int NETWORK_VERSION = 1;
 
     public static final SimpleChannel CHANNEL = ChannelBuilder
             .named(ResourceLocation.fromNamespaceAndPath("xiaozhi-voice", "main"))
-            .networkProtocolVersion(PROTOCOL_VERSION)
+            .networkProtocolVersion(NETWORK_VERSION)
             .optional()
             .simpleChannel();
 
@@ -49,11 +49,16 @@ public final class ForgeNetworking121 {
     private ForgeNetworking121() {
     }
 
+    // SimpleChannel 依据运行时类型选择发送编号，两个方向必须使用不同的类。
+    private static final class Serverbound extends ForgeVoicePayload121 {
+        Serverbound(byte[] data) { super(data); }
+    }
+
     /** 注册双向消息。 */
     public static void register() {
-        CHANNEL.messageBuilder(ForgeVoicePayload121.class, 0, NetworkDirection.PLAY_TO_SERVER)
+        CHANNEL.messageBuilder(Serverbound.class, 0, NetworkDirection.PLAY_TO_SERVER)
                 .encoder(ForgeVoicePayload121::encode)
-                .decoder(ForgeVoicePayload121::decode)
+                .decoder(buf -> new Serverbound(ForgeVoicePayload121.decode(buf).data()))
                 .consumerMainThread(ForgeNetworking121::onServerPayload)
                 .add();
 
@@ -63,6 +68,7 @@ public final class ForgeNetworking121 {
                 .consumerMainThread(ForgeNetworking121::onClientPayload)
                 .add();
 
+        CHANNEL.build();
         LOG.info("Forge 语音通道已注册（1.21.1）");
     }
 
@@ -108,7 +114,7 @@ public final class ForgeNetworking121 {
 
     /** 客户端发给服务端。 */
     public static void sendToServer(McPacket packet) {
-        CHANNEL.send(new ForgeVoicePayload121(McCodec.encode(packet)),
+        CHANNEL.send(new Serverbound(McCodec.encode(packet)),
                 PacketDistributor.SERVER.noArg());
     }
 }
